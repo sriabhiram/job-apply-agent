@@ -29,7 +29,28 @@ A Python agent that runs once a day in the cloud and:
 | Review UI | Web dashboard (FastAPI) |
 | Resume | Base DOCX in, tailored DOCX and PDF out (PDF via headless LibreOffice) |
 | Fit scoring | Balanced. Hard filters: titles, location, salary floor. Then skills match |
+| Hosting | Google Cloud Run: a Cloud Run Job triggered by Cloud Scheduler for the daily run, and a Cloud Run Service for the dashboard. Secrets in Secret Manager |
 | Approach | Deterministic pipeline plus LLM at defined points. LLM browser agent for forms. ATS-specific adapters added later |
+
+### 2.1 Tech stack
+
+| Concern | Choice |
+|---|---|
+| Language, tooling | Python 3.12, `uv` (dependencies and lockfile), `ruff` (lint and format), `pytest` |
+| Config and models | `pydantic` v2, `pydantic-settings`, `PyYAML` |
+| Gmail | `google-api-python-client`, `google-auth-oauthlib` (read-only scope) |
+| Email and HTML parsing | stdlib `email`, `beautifulsoup4` with `lxml` |
+| HTTP | `httpx`, `tenacity` (retry, backoff, throttling) |
+| LLM | `google-genai` (Gemini SDK) behind an internal `LLMClient` interface. Uses structured JSON output, function calling and Google Search grounding |
+| Matching | `rapidfuzz` (fuzzy company, title and location matching) |
+| Database | Neon PostgreSQL, `psycopg` 3, `SQLAlchemy` 2, `Alembic` migrations. Files stored as `bytea` |
+| Resume and PDF | `python-docx` for in-place DOCX edits, headless LibreOffice for DOCX to PDF |
+| Browser automation | `playwright` (Python). Custom thin agent loop: accessibility snapshot, Gemini function calls, restricted tool set (fill, click, upload, same-domain navigate). No agent framework, so the tool set stays minimal and plan-then-replay is possible |
+| Dashboard | `FastAPI`, `Jinja2` with `HTMX`, `Authlib` (Google login with allowlist) |
+| Test tools | `respx` (mock httpx), throwaway Postgres (`testcontainers` or a Neon branch), local static HTML forms for Playwright |
+| Packaging | One Docker image (Playwright Python base image plus LibreOffice) for both the daily job and the dashboard |
+
+The approval replay worker runs as a background task inside the dashboard service, so only two Cloud Run resources exist: one Job and one Service.
 
 ## 3. Pipeline
 
@@ -92,7 +113,7 @@ Optional logged-in LinkedIn session to read the real apply link: **out of scope*
 
 ## 4. Data model (PostgreSQL / Neon)
 
-- `job_leads`: id, source, email_id, url, external_job_id, company, title, location, `dedupe_key` (UNIQUE), first_seen.
+- `job_leads`: id, source, email_id, url, external_job_id, company, title, location, `dedupe_key` (UNIQUE), `cross_key` (indexed, normalized company, title and location), `possible_duplicate_of` (FK to `job_leads`, set when another source already has the same cross key), `jd_status` (`pending`, `fetched`, `failed`, `unavailable`), `jd_text`, `jd_fetched_at`, first_seen.
 - `evaluations`: lead_id, extracted JD (JSON), score, reasons, decision (`apply`, `skip`, `needs_review`), created_at.
 - `resolutions`: lead_id, company_url, ats_type, confidence, method.
 - `applications`: lead_id, status (`queued`, `filled`, `approved`, `submitted`, `skipped`, `failed`, `needs_review`), fill_plan (JSON), resume_file, cover_letter_file, screenshot (files as `bytea` in Postgres), confirmation, timestamps.
@@ -109,7 +130,7 @@ Connection model: the daily job and dashboard connect on demand (pooled connecti
 
 ## 6. Scheduling and operations
 
-- One container image runs both the daily job and the dashboard. Host choices: Cloud Run Jobs, Fly.io, Railway or a small VM.
+- One container image runs both the daily job and the dashboard, on Google Cloud Run: a Cloud Run Job (triggered daily by Cloud Scheduler) and a Cloud Run Service (dashboard and approval replay worker). Secrets come from Secret Manager.
 - The daily run is idempotent and resumable. State is in Postgres and the unique `dedupe_key` prevents duplicates.
 - Per-job isolation: one failure marks that job `failed` with a reason and the run continues. Retry with backoff for Gemini, Gmail and the LinkedIn guest endpoint.
 - Each run produces a summary (found, skipped, queued, needs review, failed) on the dashboard, optionally by email.

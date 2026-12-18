@@ -23,13 +23,16 @@ Gmail -> Ingest -> Dedupe -> Fetch JD -> Evaluate -> Resolve company URL -> Tail
 
 | Area | Choice |
 |---|---|
-| Language | Python |
-| LLM | Google Gemini (behind a thin provider interface) |
-| Database | PostgreSQL on Neon (free tier), connected once per run |
-| Browser automation | Playwright, with a Gemini-driven form agent |
-| Dashboard | FastAPI web app |
-| Email | Gmail API, read-only |
-| Hosting | Scheduled container job in the cloud, plus the dashboard service |
+| Language, tooling | Python 3.12, `uv`, `ruff`, `pytest` |
+| Models and config | `pydantic` v2, `pydantic-settings`, `PyYAML` |
+| LLM | Google Gemini via `google-genai` (behind a thin `LLMClient` interface) |
+| Database | PostgreSQL on Neon (free tier), `psycopg` 3, `SQLAlchemy` 2, `Alembic`; connected once per run |
+| Email | Gmail API, read-only (`google-api-python-client`) |
+| HTTP and parsing | `httpx`, `tenacity`, `beautifulsoup4` + `lxml`, `rapidfuzz` |
+| Resume and PDF | `python-docx`, headless LibreOffice |
+| Browser automation | Playwright, with a thin custom Gemini-driven form agent |
+| Dashboard | FastAPI, Jinja2 + HTMX, Authlib (Google login allowlist) |
+| Hosting | Google Cloud Run: a Job (triggered daily by Cloud Scheduler) and a Service (dashboard); secrets in Secret Manager |
 
 ## Safety principles
 
