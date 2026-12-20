@@ -1,0 +1,50 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class JobLeadRow(Base):
+    __tablename__ = "job_leads"
+    __table_args__ = (UniqueConstraint("dedupe_key", name="uq_job_leads_dedupe_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(20))
+    email_id: Mapped[str | None] = mapped_column(String(64))
+    url: Mapped[str] = mapped_column(Text)
+    external_job_id: Mapped[str | None] = mapped_column(String(100))
+    company: Mapped[str | None] = mapped_column(String(300))
+    title: Mapped[str | None] = mapped_column(String(300))
+    location: Mapped[str | None] = mapped_column(String(300))
+    dedupe_key: Mapped[str] = mapped_column(String(600))
+    cross_key: Mapped[str | None] = mapped_column(String(700), index=True)
+    possible_duplicate_of: Mapped[int | None] = mapped_column(ForeignKey("job_leads.id"))
+    # pending | fetched | failed | unavailable
+    jd_status: Mapped[str] = mapped_column(String(20), default="pending")
+    jd_text: Mapped[str | None] = mapped_column(Text)
+    jd_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RunRow(Base):
+    __tablename__ = "runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # running | succeeded | failed
+    status: Mapped[str] = mapped_column(String(20), default="running")
+    emails_scanned: Mapped[int] = mapped_column(Integer, default=0)
+    leads_found: Mapped[int] = mapped_column(Integer, default=0)
+    leads_new: Mapped[int] = mapped_column(Integer, default=0)
+    leads_duplicate: Mapped[int] = mapped_column(Integer, default=0)
+    jds_fetched: Mapped[int] = mapped_column(Integer, default=0)
+    errors: Mapped[list] = mapped_column(JSON, default=list)
