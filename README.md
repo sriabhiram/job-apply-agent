@@ -62,3 +62,14 @@ Gmail -> Ingest -> Dedupe -> Fetch JD -> Evaluate -> Resolve company URL -> Tail
 - `profile.yaml`: contact details, work authorization and common form answers (kept private).
 - `preferences.yaml`: target titles, locations, salary floor and match threshold.
 - Secrets (Gemini key, Neon URL, Gmail token, dashboard login) are set as environment variables and never committed.
+
+## Local setup (Stage 1)
+
+1. `uv sync`
+2. Copy `.env.example` to `.env` and fill in the values (Neon URL, Gmail file paths).
+3. Create the Gmail label `job-alerts` with a filter for your alert senders.
+4. Put the Google OAuth desktop client JSON at `secrets/gmail_credentials.json`, then run `uv run jobagent gmail-auth` once.
+5. `uv run alembic upgrade head`
+6. `uv run jobagent ingest`
+
+Run the tests with `uv run pytest`.
