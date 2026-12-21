@@ -17,6 +17,11 @@ dependencies = [
     "rapidfuzz>=3.9",
     "google-api-python-client>=2.130",
     "google-auth-oauthlib>=1.2",
+    "boto3>=1.45.5",
+    "pyjwt[crypto]>=2.15.1",
+    "google-genai>=2.34.0",
+    "browser-use>=1.0.12",
+    "python-docx>=1.2.0",
 ]
 
 [dependency-groups]

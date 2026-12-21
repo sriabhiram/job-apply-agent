@@ -14,7 +14,8 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    return config.get_main_option("sqlalchemy.url") or Settings().database_url
+    # Migrations use Neon's direct (non-pooled) connection.
+    return config.get_main_option("sqlalchemy.url") or Settings().migration_database_url
 
 
 def run_migrations_offline() -> None:

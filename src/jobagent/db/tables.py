@@ -32,6 +32,13 @@ class JobLeadRow(Base):
     jd_text: Mapped[str | None] = mapped_column(Text)
     jd_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Pipeline state: new -> ready | skipped -> applied | failed
+    status: Mapped[str] = mapped_column(String(20), default="new")
+    score: Mapped[int | None] = mapped_column(Integer)
+    reason: Mapped[str | None] = mapped_column(Text)
+    resume_path: Mapped[str | None] = mapped_column(String(500))
+    cover_letter_path: Mapped[str | None] = mapped_column(String(500))
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class RunRow(Base):

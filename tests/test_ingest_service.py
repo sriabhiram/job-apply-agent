@@ -162,3 +162,17 @@ def test_email_source_failure_marks_run_failed(session):
     run = _ingest(session, Broken(), FakeJD(lambda _id: None))
     assert run.status == "failed"
     assert "gmail down" in run.errors[0]
+
+
+def test_ctrl_c_marks_run_interrupted_and_keeps_leads(session):
+    from jobagent.db.tables import RunRow
+
+    def interrupt(_job_id):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _ingest(session, FakeEmails(_emails()), FakeJD(interrupt))
+    run = session.scalars(select(RunRow)).one()
+    assert run.status == "interrupted" and run.finished_at is not None
+    assert "interrupted by user" in run.errors
+    assert session.scalars(select(JobLeadRow)).all()  # leads saved before the JD stage survive

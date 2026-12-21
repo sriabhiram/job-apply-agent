@@ -1,15 +1,91 @@
 from functools import lru_cache
 
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class Settings(BaseSettings):
-    """Runtime configuration. All values come from JOBAGENT_* environment variables or .env."""
+def _psycopg_url(url: str | None) -> str | None:
+    """Neon hands out plain postgresql:// URLs. SQLAlchemy would pick psycopg2 for those."""
+    if url is None:
+        return None
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url[len(prefix) :]
+    return url
 
-    model_config = SettingsConfigDict(env_prefix="JOBAGENT_", env_file=".env", extra="ignore")
+
+class Settings(BaseSettings):
+    """Runtime configuration.
+
+    Values come from JOBAGENT_* environment variables, `app.env`, `.env`, or `.env.local`.
+    The Neon CLI (`neon init` / `neon deploy`) writes its un-prefixed variables
+    (DATABASE_URL, AWS_*, NEON_AUTH_*) to `.env.local`, so those names are accepted too.
+    JOBAGENT_* wins.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="JOBAGENT_",
+        env_file=("app.env", ".env", ".env.local"),  # later files win
+        extra="ignore",
+    )
 
     # SQLAlchemy URL, e.g. postgresql+psycopg://user:pass@host/db?sslmode=require
-    database_url: str
+    # Neon's pooled (-pooler) URL; used for normal app queries.
+    database_url: str = Field(
+        validation_alias=AliasChoices("JOBAGENT_DATABASE_URL", "DATABASE_URL")
+    )
+    # Neon's direct (non-pooled) URL; used for Alembic migrations (session-level features).
+    database_url_unpooled: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("JOBAGENT_DATABASE_URL_UNPOOLED", "DATABASE_URL_UNPOOLED"),
+    )
+
+    # Neon Auth (Managed Better Auth), for the dashboard login.
+    neon_auth_base_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("JOBAGENT_NEON_AUTH_BASE_URL", "NEON_AUTH_BASE_URL"),
+    )
+    neon_auth_jwks_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("JOBAGENT_NEON_AUTH_JWKS_URL", "NEON_AUTH_JWKS_URL"),
+    )
+
+    # Neon Object Storage (S3-compatible), for tailored resumes, cover letters, screenshots.
+    s3_endpoint_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("JOBAGENT_S3_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"),
+    )
+    s3_region: str | None = Field(
+        default=None, validation_alias=AliasChoices("JOBAGENT_S3_REGION", "AWS_REGION")
+    )
+    s3_access_key_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("JOBAGENT_S3_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"),
+    )
+    s3_secret_access_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("JOBAGENT_S3_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"),
+    )
+    # Bucket declared in neon.ts.
+    s3_bucket: str = Field(
+        default="uploads", validation_alias=AliasChoices("JOBAGENT_S3_BUCKET", "S3_BUCKET")
+    )
+
+    # Gemini (browser-use and the evaluate/tailor steps both use it).
+    google_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "JOBAGENT_GOOGLE_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY"
+        ),
+    )
+    # Flash-Lite has the roomiest free tier (about 500 requests/day, 15/min at the time of writing).
+    gemini_model: str = "gemini-flash-lite-latest"
+    # Minimum seconds between Gemini calls from evaluate/tailor (5s = 12 requests per minute).
+    gemini_min_interval_seconds: float = 5.0
+
+    # Candidate profile + preferences (YAML) and where tailored files are written.
+    profile_file: str = "profile.yaml"
+    output_dir: str = "output"
 
     gmail_credentials_file: str = "secrets/gmail_credentials.json"
     gmail_token_file: str = "secrets/gmail_token.json"
@@ -19,6 +95,15 @@ class Settings(BaseSettings):
     first_run_lookback_days: int = 3
     # Minimum seconds between LinkedIn guest requests.
     linkedin_min_interval_seconds: float = 6.0
+
+    @field_validator("database_url", "database_url_unpooled")
+    @classmethod
+    def _use_psycopg(cls, value: str | None) -> str | None:
+        return _psycopg_url(value)
+
+    @property
+    def migration_database_url(self) -> str:
+        return self.database_url_unpooled or self.database_url
 
 
 @lru_cache

@@ -60,8 +60,11 @@ class GmailClient:
             token = page.get("nextPageToken")
             if not token:
                 break
+        print(f"Gmail: reading {len(ids)} alert emails", flush=True)
         result = []
-        for message_id in ids:
+        for number, message_id in enumerate(ids, 1):
+            if number % 10 == 0:
+                print(f"  read {number}/{len(ids)} emails", flush=True)
             message = messages.get(userId="me", id=message_id, format="full").execute()
             html = _find_html(message.get("payload", {}))
             if html:

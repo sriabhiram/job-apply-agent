@@ -1,0 +1,28 @@
+# Copy to profile.yaml (gitignored) and fill in. Everything except `preferences` and
+# `resume_file` is given to the browser agent to fill application forms, so keep it factual.
+resume_file: data/resume.docx   # your base resume (.docx, .txt or .md)
+
+name: Your Name
+email: you@example.com
+phone: "+91 90000 00000"
+location: Bengaluru, India
+linkedin: https://www.linkedin.com/in/your-handle
+github: https://github.com/your-handle
+website: ""
+work_authorization: "Authorized to work in India; no sponsorship required"
+notice_period: "30 days"
+current_ctc: ""
+expected_ctc: ""
+years_of_experience: 6
+extra_answers: "Anything else a form might ask: relocation, remote preference, how you heard about us"
+
+preferences:
+  titles: [Senior Python Developer, Backend Engineer, AI Engineer]
+  locations: [Bengaluru, Hyderabad, Remote]
+  min_salary: ""        # leave empty if unknown
+  avoid: [staffing agencies, unpaid internships]
+  min_score: 60         # 0-100; apply only if Gemini's fit score is at least this
+  # Free pre-filter (no Gemini calls): jobs whose description mentions fewer than
+  # `min_skill_hits` of these skills are skipped. Strongly recommended: it cuts Gemini usage a lot.
+  skills: [python, fastapi, postgresql, aws, llm]
+  min_skill_hits: 2
