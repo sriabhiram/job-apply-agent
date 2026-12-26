@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-flash-lite-latest"
     # Minimum seconds between Gemini calls from evaluate/tailor (5s = 12 requests per minute).
     gemini_min_interval_seconds: float = 5.0
+    # Ordered chain of PINNED Gemini model versions. When one is overloaded (429/503) the next
+    # is tried; each model has its own free-tier quota. `-latest` aliases are rejected.
+    gemini_models: str = "gemini-2.5-flash,gemini-2.5-flash-lite"
+    # Seconds to wait between retries of the same model after a 429/503.
+    llm_backoff_seconds: str = "5,15,30"
+    # Hard cap on Gemini attempts per process run (every attempt counts).
+    llm_budget_per_run: int = 60
+    # Max tailored resume/cover-letter kits built per daily run.
+    daily_kit_cap: int = 10
 
     # Candidate profile + preferences (YAML) and where tailored files are written.
     profile_file: str = "profile.yaml"
@@ -100,6 +109,24 @@ class Settings(BaseSettings):
     @classmethod
     def _use_psycopg(cls, value: str | None) -> str | None:
         return _psycopg_url(value)
+
+    @field_validator("gemini_models")
+    @classmethod
+    def _pinned_models_only(cls, value: str) -> str:
+        names = [m.strip() for m in value.split(",") if m.strip()]
+        if not names:
+            raise ValueError("JOBAGENT_GEMINI_MODELS must list at least one model")
+        if any("latest" in name for name in names):
+            raise ValueError("use pinned Gemini model versions, not -latest aliases")
+        return value
+
+    @property
+    def model_chain(self) -> list[str]:
+        return [m.strip() for m in self.gemini_models.split(",") if m.strip()]
+
+    @property
+    def backoffs(self) -> list[float]:
+        return [float(x) for x in self.llm_backoff_seconds.split(",") if x.strip()]
 
     @property
     def migration_database_url(self) -> str:

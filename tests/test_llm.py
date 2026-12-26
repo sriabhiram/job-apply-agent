@@ -1,0 +1,145 @@
+import pytest
+from google.genai import errors
+from pydantic import BaseModel
+
+from jobagent.llm import CallRecord, LLMClient, LLMUnavailable
+
+
+class Out(BaseModel):
+    answer: str
+
+
+def _err(code: int) -> Exception:
+    if code >= 500:
+        return errors.ServerError(code, {"error": {}})
+    return errors.ClientError(code, {"error": {}})
+
+
+def _client(make_settings, outcomes, **overrides):
+    """outcomes are consumed one per generate() call: an Out, None (invalid) or an Exception."""
+    seen, sleeps, records = [], [], []
+    queue = iter(outcomes)
+
+    def generate(model, prompt, schema):
+        seen.append(model)
+        item = next(queue)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    settings = make_settings(gemini_models="m1,m2", llm_backoff_seconds="1,2", **overrides)
+    client = LLMClient(settings, generate=generate, sleep=sleeps.append, recorder=records.append)
+    return client, seen, sleeps, records
+
+
+def _statuses(records):
+    return [r.status for r in records]
+
+
+def test_success_on_first_model(make_settings):
+    client, seen, sleeps, records = _client(make_settings, [Out(answer="hi")])
+    assert client.ask("p", Out, "score") == Out(answer="hi")
+    assert seen == ["m1"] and sleeps == [] and client.calls == 1
+    assert len(records) == 1
+    assert (records[0].step, records[0].model, records[0].status) == ("score", "m1", "ok")
+    assert isinstance(records[0], CallRecord)
+
+
+def test_retries_same_model_with_backoff_on_503(make_settings):
+    client, seen, sleeps, records = _client(make_settings, [_err(503), Out(answer="ok")])
+    assert client.ask("p", Out, "score").answer == "ok"
+    assert seen == ["m1", "m1"] and sleeps == [1.0]
+    assert _statuses(records) == ["retry", "ok"]
+
+
+def test_falls_through_to_next_model_after_backoffs_are_spent(make_settings):
+    client, seen, sleeps, records = _client(
+        make_settings, [_err(503), _err(429), _err(503), Out(answer="ok")]
+    )
+    assert client.ask("p", Out, "score").answer == "ok"
+    assert seen == ["m1", "m1", "m1", "m2"] and sleeps == [1.0, 2.0]
+    assert _statuses(records) == ["retry", "retry", "unavailable", "ok"]
+
+
+def test_raises_llm_unavailable_when_every_model_fails(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(503)] * 6)
+    with pytest.raises(LLMUnavailable):
+        client.ask("p", Out, "score")
+    assert len(seen) == 6
+
+
+def test_invalid_output_is_retried_once_then_next_model(make_settings):
+    client, seen, _, records = _client(make_settings, [None, None, Out(answer="ok")])
+    assert client.ask("p", Out, "score").answer == "ok"
+    assert seen == ["m1", "m1", "m2"]
+    assert _statuses(records) == ["invalid", "invalid", "ok"]
+
+
+def test_budget_stops_the_run(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(503)] * 5, llm_budget_per_run=2)
+    with pytest.raises(LLMUnavailable, match="budget"):
+        client.ask("p", Out, "score")
+    assert len(seen) == 2
+
+
+def test_budget_is_shared_across_asks(make_settings):
+    client, _, _, _ = _client(
+        make_settings, [Out(answer="a"), Out(answer="b")], llm_budget_per_run=1
+    )
+    client.ask("p", Out, "score")
+    with pytest.raises(LLMUnavailable, match="budget"):
+        client.ask("p", Out, "score")
+
+
+def test_non_retryable_client_error_propagates(make_settings):
+    client, seen, _, records = _client(make_settings, [_err(400)])
+    with pytest.raises(errors.ClientError):
+        client.ask("p", Out, "score")
+    assert seen == ["m1"] and _statuses(records) == ["error"]
+
+
+def test_unknown_model_404_moves_to_next_model(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(404), Out(answer="ok")])
+    assert client.ask("p", Out, "score").answer == "ok"
+    assert seen == ["m1", "m2"]
+
+
+def test_a_failing_recorder_never_breaks_a_call(make_settings):
+    def boom(_record):
+        raise RuntimeError("db down")
+
+    settings = make_settings(gemini_models="m1")
+    client = LLMClient(settings, generate=lambda m, p, s: Out(answer="ok"), recorder=boom)
+    assert client.ask("p", Out, "score").answer == "ok"
+
+
+def test_calls_are_spaced_by_the_minimum_interval(make_settings):
+    now, sleeps = [100.0], []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    settings = make_settings(gemini_models="m1", gemini_min_interval_seconds=5)
+    client = LLMClient(
+        settings, generate=lambda m, p, s: Out(answer="x"), sleep=sleep, clock=lambda: now[0]
+    )
+    client.ask("p", Out, "t")
+    client.ask("p", Out, "t")
+    assert sleeps == [5.0]
+
+
+def test_db_recorder_writes_llm_calls_rows():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+    from sqlalchemy.pool import StaticPool
+
+    from jobagent.db.tables import Base, LlmCallRow
+    from jobagent.llm_log import db_recorder
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db_recorder(engine)(CallRecord(step="score", model="m1", status="ok", duration_ms=12))
+    with Session(engine) as session:
+        row = session.scalars(select(LlmCallRow)).one()
+    assert (row.step, row.model, row.status, row.duration_ms) == ("score", "m1", "ok", 12)

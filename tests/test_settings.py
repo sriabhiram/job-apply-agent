@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from jobagent.settings import Settings
 
 
@@ -37,3 +40,14 @@ def test_settings_reads_app_env_file(tmp_path, monkeypatch):
     env = tmp_path / "app.env"
     env.write_text("DATABASE_URL=sqlite://\nGOOGLE_API_KEY=from-file\n")
     assert Settings(_env_file=str(env)).google_api_key == "from-file"
+
+
+def test_model_chain_and_backoffs_are_parsed(make_settings):
+    s = make_settings(gemini_models="a, b ,", llm_backoff_seconds="1, 2.5")
+    assert s.model_chain == ["a", "b"]
+    assert s.backoffs == [1.0, 2.5]
+
+
+def test_latest_alias_is_rejected(make_settings):
+    with pytest.raises(ValidationError):
+        make_settings(gemini_models="gemini-flash-lite-latest")
