@@ -15,6 +15,8 @@ A Python agent that runs once a day in the cloud. It reads your job alert emails
 7. **Fill form:** opens the application page with Playwright, fills it in, uploads the files, takes a screenshot and **stops before Submit**.
 8. **Review and submit:** you approve or skip each application on a web dashboard. Approving replays the filled form and submits it.
 
+This list is the target design. Today the MVP stops after tailoring and you apply yourself (see [MVP usage](#mvp-usage)).
+
 ```
 Gmail -> Ingest -> Dedupe -> Fetch JD -> Evaluate -> Resolve company URL -> Tailor -> Fill form -> Review queue -> Submit
 ```
@@ -51,15 +53,16 @@ Gmail -> Ingest -> Dedupe -> Fetch JD -> Evaluate -> Resolve company URL -> Tail
 
 ## MVP usage
 
-The MVP is deliberately small: one `daily` command and one interactive `apply` command.
+The MVP is deliberately small: run `uv run jobagent daily`, open the files listed by `uv run jobagent status`, and apply yourself.
 
 | Command | What it does |
 |---|---|
-| `uv run jobagent daily` | Reads alert emails, stores new jobs and fetches LinkedIn JDs. Drops obvious misses with a free code filter (titles, locations, avoid list, your skills), then scores the rest with Gemini **10 jobs per call**. Marks each job `ready` or `skipped`. Schedule this once a day. |
-| `uv run jobagent status` | Counts per status, plus the ready jobs with their scores and reasons. |
-| `uv run jobagent apply [--limit 5]` | Takes the top-scoring ready jobs. For each one it tailors a resume and cover letter (one Gemini call, only now), then opens a visible Chromium window. A Gemini browser agent (`browser-use`) finds the company's application page, fills the form and uploads your files. It stops before Submit. You review, click Submit yourself, then answer `a` (applied), `s` (skip), `f` (failed) or `q` (quit) in the terminal. |
+| `uv run jobagent daily` | Reads alert emails, stores new jobs and fetches LinkedIn JDs. Drops obvious misses with a free code filter (titles, locations, avoid list, your skills), then scores the rest with Gemini **10 jobs per call**. Then builds a tailored resume and cover letter for the best matches. Schedule this once a day. |
+| `uv run jobagent status` | Counts per status, plus each `kit_ready` job with its score, reason and resume path (the cover letter is in the same folder). |
 
-Job states: `new` -> `ready` or `skipped` -> `applied` or `failed`. A job that is already `applied` (or already seen: unique `dedupe_key`) is never processed again.
+Job states: `new` -> `matched` or `skipped`, then `matched` -> `kit_ready` or `tailor_failed` (the no-fabrication check rejected the documents). A job that hits an unexpected error while tailoring is marked `error`. A job already seen (unique `dedupe_key`) is never added again.
+
+The browser-agent apply code is kept in `src/jobagent/apply.py` but is not wired into the CLI.
 
 ### Setup
 
@@ -69,7 +72,7 @@ Job states: `new` -> `ready` or `skipped` -> `applied` or `failed`. A job that i
 4. In Gmail, create a label `job-alerts` with a filter for your alert senders.
 5. Put the Google OAuth desktop client JSON at `secrets/gmail_credentials.json`, then run `uv run jobagent gmail-auth` once. Set the OAuth consent screen to "In production", or the token expires after 7 days.
 6. `uv run alembic upgrade head`
-7. `uv run jobagent daily`, then `uv run jobagent apply`
+7. `uv run jobagent daily`, then `uv run jobagent status`
 
 Run it daily with cron, for example `0 8 * * * cd /path/to/job-apply-agent && uv run jobagent daily >> daily.log 2>&1`.
 
@@ -79,15 +82,21 @@ Run the tests with `uv run pytest`.
 
 ### Gemini usage (free tier)
 
-Reading emails uses no LLM. Gemini is only used to score jobs, tailor documents and drive the browser. To stay inside the free tier (check your own limits at aistudio.google.com/rate-limit):
+Reading emails uses no LLM. Gemini is only used to score jobs and tailor documents. To stay inside the free tier (check your own limits at aistudio.google.com/rate-limit), these settings in `.env` apply:
 
-- The default model is `gemini-flash-lite-latest`; calls are paced (`JOBAGENT_GEMINI_MIN_INTERVAL_SECONDS`, default 5s) and retried with backoff on 429 errors.
-- `daily` prints how many Gemini calls it made. With `skills` set in `profile.yaml`, a typical day is a handful of calls.
-- Tailoring happens only for the jobs you actually apply to, and `apply --limit` caps how many per session. The browser agent makes roughly one call per step, so it is the biggest consumer: keep `--limit` small.
-- If Gemini returns a quota error, the run stops cleanly and keeps its progress. Rerun later.
+| Variable | Default | Meaning |
+|---|---|---|
+| `JOBAGENT_GEMINI_MODELS` | `gemini-2.5-flash,gemini-2.5-flash-lite` | Pinned models, tried in order when one is overloaded or retired. `-latest` aliases are rejected. |
+| `JOBAGENT_LLM_BACKOFF_SECONDS` | `5,15,30` | Waits between retries of the same model after a 429 or 5xx error or a timeout. |
+| `JOBAGENT_LLM_BUDGET_PER_RUN` | `60` | Hard cap on Gemini attempts per run. Every attempt counts. |
+| `JOBAGENT_DAILY_KIT_CAP` | `10` | Most resume and cover letter kits built per `daily` run. |
+
+- Calls are also paced (`JOBAGENT_GEMINI_MIN_INTERVAL_SECONDS`, default 5s).
+- `daily` prints how many Gemini calls it made. With `skills` set in `profile.yaml`, scoring is a handful of calls; each kit adds one or two.
+- If Gemini stays unavailable or the budget is spent, the step stops and keeps its progress. Rerun later.
+- A bad API key or a rejected request ends the run with a one-line `Gemini error` message.
 
 ### MVP limits
 
-- Tailored documents are plain DOCX files rendered from markdown, so your original resume formatting is not kept. Read them in `output/<id>/` before you submit.
+- Tailored documents are plain DOCX files rendered from markdown, so your original resume formatting is not kept. Read them in `output/<id>/` before you send them.
 - Only LinkedIn job descriptions are fetched. Indeed, Naukri and company alerts are stored but not scored yet.
-- The browser agent is a best effort. CAPTCHAs, logins and unusual forms will need you to finish by hand.

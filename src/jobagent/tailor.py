@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+from google.genai import errors
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -274,6 +275,8 @@ def tailor_matched(
         except LLMUnavailable as exc:
             print(f"  Gemini unavailable ({exc}): stopping. Rerun later to continue.", flush=True)
             break
+        except errors.APIError:  # bad key or request: not this job's fault, so stop the run
+            raise
         except TailorRejected as exc:
             lead.status = TAILOR_FAILED
             lead.reason = f"{lead.reason or ''} | tailoring rejected: {exc}".strip(" |")

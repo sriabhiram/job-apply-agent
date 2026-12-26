@@ -1,4 +1,5 @@
 import pytest
+from google.genai import errors
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -707,6 +708,18 @@ def test_tailor_matched_stops_when_llm_is_unavailable(session, make_settings, ca
     assert tailor_matched(session, PROFILE, BASE, FakeLLM(down), make_settings()) == 0
     assert {r.status for r in session.query(JobLeadRow)} == {"matched"}
     assert "Gemini unavailable" in capsys.readouterr().out
+
+
+def test_gemini_api_error_stops_tailoring_and_leaves_jobs_matched(session, make_settings):
+    _matched(session, 1, 90)
+    _matched(session, 2, 80)
+
+    def bad_key(prompt, schema):
+        raise errors.ClientError(401, {"error": {}})
+
+    with pytest.raises(errors.ClientError):
+        tailor_matched(session, PROFILE, BASE, FakeLLM(bad_key), make_settings())
+    assert {r.status for r in session.query(JobLeadRow)} == {"matched"}
 
 
 def test_unexpected_error_marks_only_that_job(session, make_settings):
