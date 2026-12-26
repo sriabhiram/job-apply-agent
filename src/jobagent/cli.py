@@ -6,15 +6,16 @@ import sys
 import httpx
 from sqlalchemy import func, select, text
 
-from jobagent import pipeline
 from jobagent.apply import apply_ready
 from jobagent.auth import NeonAuth
 from jobagent.db.session import make_engine, session_scope
 from jobagent.db.tables import JobLeadRow
+from jobagent.evaluate import evaluate_new
 from jobagent.ingest.gmail import authorize, build_client
 from jobagent.ingest.service import run_ingest
 from jobagent.jd.linkedin_guest import LinkedInGuestClient
-from jobagent.pipeline import evaluate_new, load_profile, read_resume
+from jobagent.llm import LLMClient
+from jobagent.profile import load_profile, read_resume
 from jobagent.settings import get_settings
 from jobagent.storage import ObjectStore
 
@@ -61,10 +62,11 @@ def _cmd_daily() -> int:
     code = _cmd_ingest()
     profile = load_profile(settings)
     resume = read_resume(profile["resume_file"])
+    llm = LLMClient(settings)
     with session_scope(make_engine(settings.database_url)) as session:
-        ready = evaluate_new(session, profile, resume, settings)
+        ready = evaluate_new(session, profile, resume, llm)
     print(
-        f"Done: {ready} newly ready jobs. Gemini calls this run: {pipeline.calls}. "
+        f"Done: {ready} newly ready jobs. Gemini calls this run: {llm.calls}. "
         "Next: uv run jobagent apply"
     )
     return code

@@ -6,15 +6,16 @@ from pathlib import Path
 
 import yaml
 from browser_use import Agent, Browser, ChatGoogle
-from google.genai import errors
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jobagent.db.tables import JobLeadRow
-from jobagent.pipeline import tailor_lead
+from jobagent.llm import LLMClient, LLMUnavailable
 from jobagent.settings import Settings
+from jobagent.status import APPLIED, KIT_READY, MATCHED
+from jobagent.tailor import tailor_lead
 
-CHOICES = {"a": "applied", "s": "skipped", "f": "failed"}
+CHOICES = {"a": APPLIED, "s": "skipped", "f": "error"}
 
 
 def build_task(lead: JobLeadRow, profile: dict) -> str:
@@ -42,7 +43,7 @@ async def apply_ready(
 ) -> None:
     leads = session.scalars(
         select(JobLeadRow)
-        .where(JobLeadRow.status == "ready")
+        .where(JobLeadRow.status.in_([MATCHED, KIT_READY]))
         .order_by(JobLeadRow.score.desc())
         .limit(limit)
     ).all()
@@ -50,16 +51,18 @@ async def apply_ready(
         print("Nothing is ready to apply to. Run `jobagent daily` first.")
         return
     llm = ChatGoogle(model=settings.gemini_model, api_key=settings.google_api_key)
+    tailor_llm = LLMClient(settings)
     browser = Browser("chromium", headless=False, keep_alive=True)  # stays open for your review
     for lead in leads:
         print(f"\n=== [{lead.score}] {lead.title} at {lead.company} ({lead.location})")
         print(f"    why: {lead.reason}")
         if not lead.resume_path:  # tailor only now, for jobs you are really applying to
             print("    tailoring resume and cover letter...", flush=True)
+            session.commit()  # no open transaction during the LLM call
             try:
-                tailor_lead(lead, profile, resume, settings)
-            except errors.APIError as exc:
-                print(f"    Gemini error ({exc.code}): stopping. Rerun later.")
+                tailor_lead(lead, profile, resume, tailor_llm, settings.output_dir)
+            except LLMUnavailable as exc:
+                print(f"    Gemini unavailable ({exc}): stopping. Rerun later.")
                 return
             session.commit()
         print(f"    files: {Path(lead.resume_path).parent}")
