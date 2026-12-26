@@ -24,7 +24,7 @@ def _err(code: int) -> Exception:
     return errors.ClientError(code, {"error": {}})
 
 
-def _client(make_settings, outcomes, **overrides):
+def _client(make_settings, outcomes, models="m1,m2", **overrides):
     """outcomes are consumed one per generate() call: an Out, None (invalid) or an Exception."""
     seen, sleeps, records = [], [], []
     queue = iter(outcomes)
@@ -36,7 +36,7 @@ def _client(make_settings, outcomes, **overrides):
             raise item
         return item
 
-    settings = make_settings(gemini_models="m1,m2", llm_backoff_seconds="1,2", **overrides)
+    settings = make_settings(gemini_models=models, llm_backoff_seconds="1,2", **overrides)
     client = LLMClient(settings, generate=generate, sleep=sleeps.append, recorder=records.append)
     return client, seen, sleeps, records
 
@@ -252,11 +252,10 @@ def test_invalid_output_from_every_model_is_a_per_prompt_error(make_settings):
 @pytest.mark.parametrize(
     "outcomes",
     [
-        [_err(404), None, None],
         [_err(404), _err(503), _err(503), _err(503)],
         [None, None, _err(503), _err(503), _err(503)],
     ],
-    ids=["404+invalid", "404+unavailable", "invalid+unavailable"],
+    ids=["404+unavailable", "invalid+unavailable"],
 )
 def test_mixed_failures_stay_llm_unavailable(make_settings, outcomes):
     client, seen, _, _ = _client(make_settings, outcomes)
@@ -288,3 +287,27 @@ def test_when_every_model_is_cooling_no_budget_is_spent(make_settings):
     with pytest.raises(LLMUnavailable):
         client.ask("p", Out, "score")
     assert len(seen) == 6 and client.calls == 6
+
+
+def test_404_plus_invalid_output_is_a_per_prompt_error(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(404), None, None])
+    with pytest.raises(LLMInvalidOutput):
+        client.ask("p", Out, "score")
+    assert seen == ["m1", "m2", "m2"]
+
+
+def test_a_skipped_404_model_still_leaves_invalid_output_per_prompt(make_settings):
+    client, seen, _, _ = _client(
+        make_settings, [None] * 4 + [_err(404)] + [None] * 4, models="m1,m2,m3"
+    )
+    for _ in range(2):
+        with pytest.raises(LLMInvalidOutput):
+            client.ask("p", Out, "score")
+    assert seen == ["m1", "m1", "m2", "m2", "m3", "m1", "m1", "m2", "m2"]
+
+
+def test_a_model_that_succeeds_after_a_429_is_not_cooling(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(429), Out(answer="a"), Out(answer="b")])
+    client.ask("p", Out, "score")
+    assert client.ask("p", Out, "score").answer == "b"
+    assert seen == ["m1", "m1", "m1"]

@@ -103,7 +103,7 @@ def test_status_lists_kit_ready_jobs_with_their_files(monkeypatch, make_settings
     engine = create_engine(f"sqlite:///{tmp_path / 'status.db'}")
     Base.metadata.create_all(engine)
     with Session(engine) as session:
-        for n, status in enumerate(["kit_ready", "tailor_failed"], 1):
+        for n, status in enumerate(["kit_ready", "tailor_failed", "error"], 1):
             session.add(
                 JobLeadRow(
                     source="linkedin",
@@ -132,3 +132,8 @@ def test_status_lists_kit_ready_jobs_with_their_files(monkeypatch, make_settings
     assert "Engineer 2 at Acme: fits" in failed
     assert "url: https://example.com/2" in failed
     assert "Engineer 1" not in failed
+    failed, errored = failed.split("error (no kit built):")
+    assert "Engineer 3" not in failed
+    assert "Engineer 3 at Acme: fits" in errored
+    assert "url: https://example.com/3" in errored
+    assert "Engineer 2" not in errored

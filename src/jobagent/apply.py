@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jobagent.db.tables import JobLeadRow
-from jobagent.llm import LLMClient, LLMUnavailable
+from jobagent.llm import LLMClient, LLMInvalidOutput, LLMUnavailable
 from jobagent.settings import Settings
 from jobagent.status import APPLIED, ERROR, KIT_READY, MATCHED, SKIPPED
 from jobagent.tailor import TailorRejected, tailor_lead
@@ -64,6 +64,9 @@ async def apply_ready(
             except LLMUnavailable as exc:
                 print(f"    Gemini unavailable ({exc}): stopping. Rerun later.")
                 return
+            except LLMInvalidOutput as exc:
+                print(f"    could not tailor ({exc}): skipping this job")
+                continue
             except TailorRejected as exc:
                 print(f"    could not tailor safely ({exc}): skipping this job")
                 continue

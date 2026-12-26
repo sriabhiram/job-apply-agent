@@ -32,7 +32,7 @@ class LLMModelNotFound(Exception):
 
 
 class LLMInvalidOutput(Exception):
-    """Every model returned invalid output for this prompt."""
+    """Every model that exists returned invalid output for this prompt."""
 
 
 @dataclass(frozen=True)
@@ -87,9 +87,9 @@ class LLMClient:
     def ask(self, prompt: str, schema: type[BaseModel], step: str) -> BaseModel:
         """Return a validated `schema` object.
 
-        Raises LLMModelNotFound if no model exists, LLMInvalidOutput if no model produced a
-        valid object, and LLMUnavailable otherwise. Models that returned 404 or used up their
-        backoffs are skipped on later calls.
+        Raises LLMModelNotFound if no model exists, LLMInvalidOutput if every model that exists
+        returned invalid output, and LLMUnavailable otherwise. Models that returned 404 or used up
+        their backoffs are skipped on later calls.
         """
         failures = []
         for model in self.models:
@@ -109,7 +109,7 @@ class LLMClient:
         names = ", ".join(self.models)
         if all(failure is _NOT_FOUND for failure in failures):
             raise LLMModelNotFound(f"no model found: {names}. Check JOBAGENT_GEMINI_MODELS.")
-        if all(failure is _INVALID for failure in failures):
+        if all(failure in (_INVALID, _NOT_FOUND) for failure in failures):
             raise LLMInvalidOutput(f"no valid output from: {names}")
         raise LLMUnavailable(f"every model failed: {names}")
 

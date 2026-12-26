@@ -24,13 +24,10 @@ Gmail -> Ingest -> Dedupe -> Fetch JD -> Score -> Tailor + fact check -> you rev
 | Language, tooling | Python 3.12, `uv`, `ruff`, `pytest` |
 | Models and config | `pydantic` v2, `pydantic-settings`, `PyYAML` |
 | LLM | Google Gemini via `google-genai` (behind a thin `LLMClient` interface) |
-| Database | PostgreSQL on Neon (free tier), `psycopg` 3, `SQLAlchemy` 2, `Alembic`; connected once per run |
+| Database | PostgreSQL on Neon (free tier), `psycopg` 3, `SQLAlchemy` 2, `Alembic` |
 | Email | Gmail API, read-only (`google-api-python-client`) |
 | HTTP and parsing | `httpx`, `tenacity`, `beautifulsoup4` + `lxml`, `rapidfuzz` |
-| Resume and PDF | `python-docx`, headless LibreOffice |
-| Browser automation | Playwright, with a thin custom Gemini-driven form agent |
-| Dashboard | FastAPI, Jinja2 + HTMX, Authlib (Google login allowlist) |
-| Hosting | Google Cloud Run: a Job (triggered daily by Cloud Scheduler) and a Service (dashboard); secrets in Secret Manager |
+| Resume output | `python-docx` (DOCX only) |
 
 ## Safety principles
 
@@ -49,11 +46,11 @@ The MVP is deliberately small: run `uv run jobagent daily`, open the files liste
 | Command | What it does |
 |---|---|
 | `uv run jobagent daily` | Reads alert emails, stores new jobs and fetches LinkedIn JDs. Drops obvious misses with a free code filter (titles, locations, avoid list, your skills), then scores the rest with Gemini **10 jobs per call**. Then builds a tailored resume and cover letter for the best matches. Schedule this once a day. |
-| `uv run jobagent status` | Counts per status, plus each `kit_ready` job with its score, reason, job URL and resume path (the cover letter is in the same folder), and each `tailor_failed` job with its URL and reason. |
+| `uv run jobagent status` | Counts per status, plus each `kit_ready` job with its score, reason, job URL and resume path (the cover letter is in the same folder), and each `tailor_failed` or `error` job with its URL and reason. |
 
 Job states: `new` -> `matched` or `skipped`, then `matched` -> `kit_ready` or `tailor_failed` (the fact check rejected the documents). A job that hits an unexpected error, or gets only invalid model output, while tailoring is marked `error`. A job already seen (unique `dedupe_key`) is never added again.
 
-The browser-agent apply code is kept in `src/jobagent/apply.py` but is not wired into the CLI.
+The browser-agent apply code is kept in `src/jobagent/apply.py` but is not wired into the CLI; it is the only user of the `browser-use` dependency.
 
 ### Setup
 
@@ -69,7 +66,7 @@ The browser-agent apply code is kept in `src/jobagent/apply.py` but is not wired
 
 Run it daily with cron, for example `0 8 * * * cd /path/to/job-apply-agent && uv run jobagent daily >> daily.log 2>&1`.
 
-Neon (Postgres, Auth, Object Storage) is declared in `neon.ts`. `uv run jobagent check-services` tests all three end to end. The MVP only uses Postgres; Auth and Object Storage are for the later dashboard.
+Neon (Postgres, Auth, Object Storage) is declared in `neon.ts`. `uv run jobagent check-services` tests all three end to end. The MVP only uses Postgres; Auth and Object Storage are for the planned dashboard.
 
 Run the tests with `uv run pytest`.
 
