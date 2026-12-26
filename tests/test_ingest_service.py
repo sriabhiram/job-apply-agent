@@ -5,11 +5,12 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from jobagent.db.repo import RunRepo
-from jobagent.db.tables import Base, JobLeadRow
+from jobagent.db.repo import LeadRepo, RunRepo
+from jobagent.db.tables import Base, JobLeadRow, RunRow
 from jobagent.ingest.gmail import EmailMessage
 from jobagent.ingest.service import build_query, run_ingest
 from jobagent.jd.linkedin_guest import FetchError, GuestJob
+from jobagent.models import JobLead
 
 FIXTURES = Path(__file__).parent / "fixtures"
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
@@ -165,8 +166,6 @@ def test_email_source_failure_marks_run_failed(session):
 
 
 def test_ctrl_c_marks_run_interrupted_and_keeps_leads(session):
-    from jobagent.db.tables import RunRow
-
     def interrupt(_job_id):
         raise KeyboardInterrupt
 
@@ -176,3 +175,55 @@ def test_ctrl_c_marks_run_interrupted_and_keeps_leads(session):
     assert run.status == "interrupted" and run.finished_at is not None
     assert "interrupted by user" in run.errors
     assert session.scalars(select(JobLeadRow)).all()  # leads saved before the JD stage survive
+
+
+@pytest.fixture
+def app_session():
+    """A session configured like `session_scope`: objects stay loaded after commit."""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as s:
+        yield s
+
+
+def test_no_transaction_is_open_during_the_jd_fetch(app_session):
+    LeadRepo(app_session).add_lead(
+        JobLead(source="linkedin", url="https://www.linkedin.com/jobs/view/1000001")
+    )
+    app_session.commit()
+    seen = []
+
+    def fetch(_job_id):
+        seen.append(app_session.in_transaction())
+        return GuestJob(description="JD")
+
+    run = _ingest(app_session, FakeEmails([]), FakeJD(fetch))
+    assert run.status == "succeeded" and run.jds_fetched == 1
+    assert seen == [False]
+
+
+def test_no_transaction_is_open_during_the_email_fetch(app_session):
+    seen = []
+
+    class Spy:
+        def fetch(self, query):
+            seen.append(app_session.in_transaction())
+            return []
+
+    _ingest(app_session, Spy(), FakeJD(lambda _id: None))
+    assert seen == [False]
+
+
+def test_failed_run_is_still_recorded_in_the_database(app_session):
+    class Broken:
+        def fetch(self, query):
+            raise RuntimeError("gmail down")
+
+    _ingest(app_session, Broken(), FakeJD(lambda _id: None))
+    app_session.rollback()  # only committed rows remain
+    assert app_session.scalars(select(RunRow.status)).all() == ["failed"]
+
+
+def test_ingest_is_labelled_as_step_one_of_three(session, capsys):
+    _ingest(session, FakeEmails([]), FakeJD(lambda _id: None))
+    assert "Step 1/3 ingest" in capsys.readouterr().out

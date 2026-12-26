@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from jobagent.settings import Settings
 
 
@@ -37,3 +40,42 @@ def test_settings_reads_app_env_file(tmp_path, monkeypatch):
     env = tmp_path / "app.env"
     env.write_text("DATABASE_URL=sqlite://\nGOOGLE_API_KEY=from-file\n")
     assert Settings(_env_file=str(env)).google_api_key == "from-file"
+
+
+def test_model_chain_and_backoffs_are_parsed(make_settings):
+    s = make_settings(gemini_models="a, b ,", llm_backoff_seconds="1, 2.5")
+    assert s.model_chain == ["a", "b"]
+    assert s.backoffs == [1.0, 2.5]
+
+
+def test_latest_alias_is_rejected(make_settings):
+    with pytest.raises(ValidationError):
+        make_settings(gemini_models="gemini-flash-lite-latest")
+
+
+def test_latest_alias_is_rejected_in_any_case(make_settings):
+    with pytest.raises(ValidationError):
+        make_settings(gemini_models="gemini-flash-LATEST")
+
+
+@pytest.mark.parametrize("value", ["5,x", "-1", "5,-1", "nan", "inf"])
+def test_bad_backoffs_are_rejected(make_settings, value):
+    with pytest.raises(ValidationError):
+        make_settings(llm_backoff_seconds=value)
+
+
+def test_non_positive_budget_is_rejected(make_settings):
+    with pytest.raises(ValidationError):
+        make_settings(llm_budget_per_run=0)
+
+
+def test_default_models_are_pinned_and_current(make_settings):
+    s = make_settings()
+    assert s.model_chain == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+    assert s.gemini_model == "gemini-3.5-flash-lite"
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_non_positive_daily_kit_cap_is_rejected(make_settings, value):
+    with pytest.raises(ValidationError):
+        make_settings(daily_kit_cap=value)

@@ -1,22 +1,25 @@
 import argparse
-import asyncio
 import secrets
 import sys
 
 import httpx
+from google.genai import errors
 from sqlalchemy import func, select, text
 
-from jobagent import pipeline
-from jobagent.apply import apply_ready
 from jobagent.auth import NeonAuth
 from jobagent.db.session import make_engine, session_scope
 from jobagent.db.tables import JobLeadRow
+from jobagent.evaluate import evaluate_new
 from jobagent.ingest.gmail import authorize, build_client
 from jobagent.ingest.service import run_ingest
 from jobagent.jd.linkedin_guest import LinkedInGuestClient
-from jobagent.pipeline import evaluate_new, load_profile, read_resume
+from jobagent.llm import LLMClient, LLMModelNotFound
+from jobagent.llm_log import db_recorder
+from jobagent.profile import load_profile, read_resume
 from jobagent.settings import get_settings
+from jobagent.status import ERROR, KIT_READY, TAILOR_FAILED
 from jobagent.storage import ObjectStore
+from jobagent.tailor import tailor_matched
 
 
 def _cmd_ingest() -> int:
@@ -55,29 +58,35 @@ def _require_gemini_key(settings) -> None:
 
 
 def _cmd_daily() -> int:
-    """Ingest alert emails, then score the new jobs. Tailoring happens later, in `apply`."""
+    """Ingest alert emails, score new jobs, then build tailored kits for the best matches."""
     settings = get_settings()
     _require_gemini_key(settings)  # fail fast, before the slow ingest
-    code = _cmd_ingest()
     profile = load_profile(settings)
     resume = read_resume(profile["resume_file"])
-    with session_scope(make_engine(settings.database_url)) as session:
-        ready = evaluate_new(session, profile, resume, settings)
+    code = _cmd_ingest()
+    engine = make_engine(settings.database_url)
+    llm = LLMClient(settings, recorder=db_recorder(engine))
+    try:
+        with session_scope(engine) as session:
+            matched = evaluate_new(session, profile, resume, llm)
+        with session_scope(engine) as session:
+            kits = tailor_matched(session, profile, resume, llm, settings)
+    except errors.APIError as exc:  # not retryable: LLMClient handles the ones that are
+        message = " ".join(str(exc.message).split()).rstrip(".")
+        print(
+            f"Gemini error ({exc.code}): {message}. "
+            "Check GOOGLE_API_KEY / model names in settings.",
+            file=sys.stderr,
+        )
+        return 1
+    except LLMModelNotFound as exc:
+        print(f"Gemini error: {exc}", file=sys.stderr)
+        return 1
     print(
-        f"Done: {ready} newly ready jobs. Gemini calls this run: {pipeline.calls}. "
-        "Next: uv run jobagent apply"
+        f"Done: {matched} newly matched, {kits} kits built. Gemini calls this run: {llm.calls}. "
+        "See them with: uv run jobagent status"
     )
     return code
-
-
-def _cmd_apply(limit: int) -> int:
-    settings = get_settings()
-    _require_gemini_key(settings)
-    profile = load_profile(settings)
-    resume = read_resume(profile["resume_file"])
-    with session_scope(make_engine(settings.database_url)) as session:
-        asyncio.run(apply_ready(session, profile, resume, settings, limit))
-    return 0
 
 
 def _cmd_status() -> int:
@@ -86,12 +95,27 @@ def _cmd_status() -> int:
         for status, count in session.execute(
             select(JobLeadRow.status, func.count()).group_by(JobLeadRow.status)
         ):
-            print(f"{status:>8}: {count}")
+            print(f"{status:>13}: {count}")
         ready = session.scalars(
-            select(JobLeadRow).where(JobLeadRow.status == "ready").order_by(JobLeadRow.score.desc())
+            select(JobLeadRow)
+            .where(JobLeadRow.status == KIT_READY)
+            .order_by(JobLeadRow.score.desc())
         )
         for lead in ready:
             print(f"  [{lead.score}] {lead.title} at {lead.company}: {lead.reason}")
+            print(f"       url: {lead.url}")
+            print(f"       files: {lead.resume_path}")
+        for status in (TAILOR_FAILED, ERROR):
+            failed = session.scalars(
+                select(JobLeadRow)
+                .where(JobLeadRow.status == status)
+                .order_by(JobLeadRow.score.desc())
+            ).all()
+            if failed:
+                print(f"{status} (no kit built):")
+            for lead in failed:
+                print(f"  {lead.title} at {lead.company}: {lead.reason}")
+                print(f"       url: {lead.url}")
     return 0
 
 
@@ -159,13 +183,15 @@ def _cmd_check_services() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The browser-agent apply flow lives on in jobagent/apply.py but is intentionally not wired in.
     parser = argparse.ArgumentParser(prog="jobagent")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("ingest", help="read alert emails, store new leads, fetch LinkedIn JDs")
     sub.add_parser("gmail-auth", help="one-time interactive Gmail OAuth (run on your machine)")
-    sub.add_parser("daily", help="ingest alert emails and score new jobs (run this once a day)")
-    apply_parser = sub.add_parser("apply", help="fill ready applications; you review and submit")
-    apply_parser.add_argument("--limit", type=int, default=5, help="max applications per session")
+    sub.add_parser(
+        "daily",
+        help="ingest alert emails, score new jobs and build tailored resumes and cover letters",
+    )
     sub.add_parser("status", help="show counts per status and the jobs ready to apply to")
     sub.add_parser("check-services", help="test Neon Postgres, Auth and Object Storage end to end")
     args = parser.parse_args(argv)
@@ -176,8 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         "status": _cmd_status,
         "check-services": _cmd_check_services,
     }
-    if args.command == "apply":
-        return _cmd_apply(args.limit)
     return commands[args.command]()
 
 

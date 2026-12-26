@@ -6,15 +6,16 @@ from pathlib import Path
 
 import yaml
 from browser_use import Agent, Browser, ChatGoogle
-from google.genai import errors
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jobagent.db.tables import JobLeadRow
-from jobagent.pipeline import tailor_lead
+from jobagent.llm import LLMClient, LLMInvalidOutput, LLMUnavailable
 from jobagent.settings import Settings
+from jobagent.status import APPLIED, ERROR, KIT_READY, MATCHED, SKIPPED
+from jobagent.tailor import TailorRejected, tailor_lead
 
-CHOICES = {"a": "applied", "s": "skipped", "f": "failed"}
+CHOICES = {"a": APPLIED, "s": SKIPPED, "f": ERROR}
 
 
 def build_task(lead: JobLeadRow, profile: dict) -> str:
@@ -42,14 +43,16 @@ async def apply_ready(
 ) -> None:
     leads = session.scalars(
         select(JobLeadRow)
-        .where(JobLeadRow.status == "ready")
+        .where(JobLeadRow.status.in_([MATCHED, KIT_READY]))
         .order_by(JobLeadRow.score.desc())
         .limit(limit)
     ).all()
+    session.commit()  # no open transaction during tailoring, the browser run or the prompt
     if not leads:
         print("Nothing is ready to apply to. Run `jobagent daily` first.")
         return
     llm = ChatGoogle(model=settings.gemini_model, api_key=settings.google_api_key)
+    tailor_llm = LLMClient(settings)
     browser = Browser("chromium", headless=False, keep_alive=True)  # stays open for your review
     for lead in leads:
         print(f"\n=== [{lead.score}] {lead.title} at {lead.company} ({lead.location})")
@@ -57,10 +60,16 @@ async def apply_ready(
         if not lead.resume_path:  # tailor only now, for jobs you are really applying to
             print("    tailoring resume and cover letter...", flush=True)
             try:
-                tailor_lead(lead, profile, resume, settings)
-            except errors.APIError as exc:
-                print(f"    Gemini error ({exc.code}): stopping. Rerun later.")
+                tailor_lead(lead, profile, resume, tailor_llm, settings.output_dir)
+            except LLMUnavailable as exc:
+                print(f"    Gemini unavailable ({exc}): stopping. Rerun later.")
                 return
+            except LLMInvalidOutput as exc:
+                print(f"    could not tailor ({exc}): skipping this job")
+                continue
+            except TailorRejected as exc:
+                print(f"    could not tailor safely ({exc}): skipping this job")
+                continue
             session.commit()
         print(f"    files: {Path(lead.resume_path).parent}")
         agent = Agent(

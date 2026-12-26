@@ -41,6 +41,7 @@ def run_ingest(
     last = runs.last_success_start()
     since = (last - OVERLAP) if last else now - timedelta(days=first_run_lookback_days)
     run = runs.start()
+    session.commit()  # record the run, and hold no transaction open during the Gmail fetch
     errors: list[str] = []
     try:
         _ingest_emails(session, run, leads, emails, build_query(label, since), errors)
@@ -70,7 +71,7 @@ def _ingest_emails(
     query: str,
     errors: list[str],
 ) -> None:
-    print(f"Step 1/2 ingest: scanning Gmail ({query})", flush=True)
+    print(f"Step 1/3 ingest: scanning Gmail ({query})", flush=True)
     for email in emails.fetch(query):
         run.emails_scanned += 1
         try:
@@ -107,6 +108,7 @@ def _fetch_descriptions(
         if not lead.external_job_id:
             leads.set_jd(lead, "unavailable")
             continue
+        session.commit()  # never hold a transaction open during the (slow, throttled) fetch
         try:
             job = jd_source.fetch(lead.external_job_id)
         except FetchError as exc:

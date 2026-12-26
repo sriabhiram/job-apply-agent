@@ -24,7 +24,7 @@ The agent never fills or submits application forms.
 
 | Topic | Decision |
 |---|---|
-| Form filling | Removed. No browser agent, no `browser_use` dependency, no `jobagent apply` command |
+| Form filling | Unwired, not deleted. `apply.py` and the `browser_use` dependency stay in the codebase, but nothing calls them: the `jobagent apply` command is removed from the CLI and the daily job never runs the browser agent. Deleting them is a later decision |
 | Apply assist | Dashboard "Open job" button opens the original posting in a new tab in the user's own browser, beside download buttons for the kit |
 | Notification | Daily digest email from the user's Gmail to themselves (`gmail.send` scope added) |
 | Review UI | Web dashboard: FastAPI, Jinja2, HTMX, behind Neon Auth with a single-email allowlist |
@@ -54,7 +54,7 @@ Cloud Run Service: dashboard (FastAPI + Neon Auth) ─────────�
 | `storage.py` (exists) | Object storage for kit files |
 | `notify.py` (new) | Builds and sends the digest |
 | `web/` (new) | Dashboard |
-| Removed | `apply.py`, `browser_use`, `jobagent apply` |
+| Unwired (kept) | `apply.py` and `browser_use`. Only the `jobagent apply` CLI command is removed |
 
 **Database rule:** one short transaction per unit of work (one job fetched, one batch scored, one kit stored, one status change). No transaction is open during an LLM call, a network fetch or user input. `session_scope` stays, but callers open it per unit instead of around a whole command.
 
@@ -66,6 +66,8 @@ new ──fetch JD──► jd_ready ──score──► matched ──tailor�
  ▼                   ▼                  ▼                                         ▼
 no_jd             skipped        tailor_failed                     applied | dismissed | later
 ```
+
+Implementation note: the JD stage keeps using the existing `jd_status` column (`pending`, `fetched`, `failed`, `unavailable`) instead of `jd_ready` and `no_jd` values on `status`. `status` holds: `new`, `matched`, `skipped`, `tailor_failed`, `kit_ready`, `notified`, `applied`, `dismissed`, `later`, `expired`, `error`.
 
 Other statuses: `error` (unexpected per-job exception, with reason) and `expired` (`notified`, `later` or `no_jd` for 21 days with no action).
 
@@ -94,7 +96,7 @@ Each step selects only jobs in its input status. A run that stops early resumes 
 ### 5.3 Data model changes
 
 - `job_leads`: new statuses above; add `notified_at`, `acted_at`, `user_note`, `kit_prefix` (object storage prefix), `jd_source` (which fetcher produced the JD). Drop `resume_path` and `cover_letter_path` after migration.
-- `llm_calls` (new): id, run_id, step, model, status (`ok`, `retry`, `unavailable`, `invalid`), duration_ms, created_at.
+- `llm_calls` (new): id, step, model, status (`ok`, `retry`, `unavailable`, `invalid`), duration_ms, created_at.
 - `runs`: add per-step counts (`jds_fetched`, `scored`, `matched`, `kits_built`, `digest_sent`) and `llm_calls_used`.
 
 ## 6. LLM reliability
@@ -166,7 +168,7 @@ After tailoring, code extracts employers, job titles, date ranges and skill keyw
 
 ## 12. Staged delivery
 
-1. **Stabilize:** short transactions, `llm.py` with the Gemini chain, split `pipeline.py` into `evaluate.py` and `tailor.py`, remove `apply.py` and `browser_use`, new statuses and migration.
+1. **Stabilize:** short transactions, `llm.py` with the Gemini chain, split `pipeline.py` into `evaluate.py` and `tailor.py`, unwire `jobagent apply` (keep `apply.py` and `browser_use`), new statuses and migration.
 2. **Kits:** no-fabrication check, PDF rendering, object storage upload.
 3. **JD coverage:** ATS and Naukri fetchers, email-text fallback.
 4. **Digest:** `gmail.send`, digest email, dry-run mode.

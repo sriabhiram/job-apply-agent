@@ -1,3 +1,4 @@
+import math
 from functools import lru_cache
 
 from pydantic import AliasChoices, Field, field_validator
@@ -12,6 +13,10 @@ def _psycopg_url(url: str | None) -> str | None:
         if url.startswith(prefix):
             return "postgresql+psycopg://" + url[len(prefix) :]
     return url
+
+
+def _split_csv(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
 
 
 class Settings(BaseSettings):
@@ -79,9 +84,20 @@ class Settings(BaseSettings):
         ),
     )
     # Flash-Lite has the roomiest free tier (about 500 requests/day, 15/min at the time of writing).
-    gemini_model: str = "gemini-flash-lite-latest"
+    gemini_model: str = "gemini-3.5-flash-lite"
     # Minimum seconds between Gemini calls from evaluate/tailor (5s = 12 requests per minute).
     gemini_min_interval_seconds: float = 5.0
+    # Ordered chain of PINNED Gemini model versions. When one is overloaded (429, 500, 502, 503,
+    # 504 or a transport error) the next is tried; each model has its own free-tier quota.
+    # `-latest` aliases are rejected.
+    gemini_models: str = "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-2.5-flash-lite"
+    # Seconds to wait between retries of the same model after a 429, 500, 502, 503,
+    # 504 or a transport error.
+    llm_backoff_seconds: str = "5,15,30"
+    # Hard cap on Gemini attempts per process run (every attempt counts).
+    llm_budget_per_run: int = Field(default=60, ge=1)
+    # Max tailored resume/cover-letter kits built per daily run.
+    daily_kit_cap: int = Field(default=10, ge=1)
 
     # Candidate profile + preferences (YAML) and where tailored files are written.
     profile_file: str = "profile.yaml"
@@ -100,6 +116,33 @@ class Settings(BaseSettings):
     @classmethod
     def _use_psycopg(cls, value: str | None) -> str | None:
         return _psycopg_url(value)
+
+    @field_validator("gemini_models")
+    @classmethod
+    def _pinned_models_only(cls, value: str) -> str:
+        names = _split_csv(value)
+        if not names:
+            raise ValueError("JOBAGENT_GEMINI_MODELS must list at least one model")
+        if any("latest" in name.lower() for name in names):
+            raise ValueError("use pinned Gemini model versions, not -latest aliases")
+        return value
+
+    @field_validator("llm_backoff_seconds")
+    @classmethod
+    def _non_negative_backoffs(cls, value: str) -> str:
+        for item in _split_csv(value):
+            seconds = float(item)  # ValueError for a non-number
+            if not math.isfinite(seconds) or seconds < 0:
+                raise ValueError("JOBAGENT_LLM_BACKOFF_SECONDS entries must be 0 or more")
+        return value
+
+    @property
+    def model_chain(self) -> list[str]:
+        return _split_csv(self.gemini_models)
+
+    @property
+    def backoffs(self) -> list[float]:
+        return [float(x) for x in _split_csv(self.llm_backoff_seconds)]
 
     @property
     def migration_database_url(self) -> str:
