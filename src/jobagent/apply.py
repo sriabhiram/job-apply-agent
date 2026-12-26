@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session
 from jobagent.db.tables import JobLeadRow
 from jobagent.llm import LLMClient, LLMUnavailable
 from jobagent.settings import Settings
-from jobagent.status import APPLIED, KIT_READY, MATCHED
+from jobagent.status import APPLIED, ERROR, KIT_READY, MATCHED, SKIPPED
 from jobagent.tailor import tailor_lead
 
-CHOICES = {"a": APPLIED, "s": "skipped", "f": "error"}
+CHOICES = {"a": APPLIED, "s": SKIPPED, "f": ERROR}
 
 
 def build_task(lead: JobLeadRow, profile: dict) -> str:
@@ -47,6 +47,7 @@ async def apply_ready(
         .order_by(JobLeadRow.score.desc())
         .limit(limit)
     ).all()
+    session.commit()  # no open transaction during tailoring, the browser run or the prompt
     if not leads:
         print("Nothing is ready to apply to. Run `jobagent daily` first.")
         return
@@ -58,7 +59,6 @@ async def apply_ready(
         print(f"    why: {lead.reason}")
         if not lead.resume_path:  # tailor only now, for jobs you are really applying to
             print("    tailoring resume and cover letter...", flush=True)
-            session.commit()  # no open transaction during the LLM call
             try:
                 tailor_lead(lead, profile, resume, tailor_llm, settings.output_dir)
             except LLMUnavailable as exc:

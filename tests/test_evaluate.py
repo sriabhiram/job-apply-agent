@@ -25,10 +25,11 @@ GOOD_JD = "We use Python and PostgreSQL daily."
 
 
 @pytest.fixture
-def session():
+def session(request):
     engine = create_engine("sqlite://", poolclass=StaticPool)
     Base.metadata.create_all(engine)
-    with Session(engine, expire_on_commit=False) as s:  # same as session_scope in production
+    # Default is the same as session_scope in production; tests may override it indirectly.
+    with Session(engine, expire_on_commit=getattr(request, "param", False)) as s:
         yield s
 
 
@@ -155,7 +156,10 @@ def test_evaluate_stops_cleanly_when_llm_is_unavailable(session, capsys):
     assert "Gemini unavailable" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("session", [False, True], indirect=True, ids=["keep", "expire"])
 def test_no_transaction_is_open_during_the_llm_call(session):
+    # With expire_on_commit=True, building the prompt reloads rows and begins a transaction,
+    # so only that variant notices a missing commit before the LLM call.
     seen = []
 
     def handler(prompt, schema):
