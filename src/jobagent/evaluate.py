@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jobagent.db.tables import JobLeadRow
-from jobagent.llm import LLMClient, LLMUnavailable
+from jobagent.llm import LLMClient, LLMInvalidOutput, LLMUnavailable
 from jobagent.status import MATCHED, NEW, SKIPPED
 from jobagent.textutil import mentions
 
@@ -118,6 +118,9 @@ def evaluate_new(session: Session, profile: dict, resume: str, llm: LLMClient) -
         except LLMUnavailable as exc:
             print(f"  Gemini unavailable ({exc}): stopping. Rerun later to continue.", flush=True)
             break
+        except LLMInvalidOutput as exc:
+            print(f"  batch returned invalid output ({exc}): its jobs stay new", flush=True)
+            continue
         by_id = {v.id: v for v in verdicts.verdicts}
         for lead in batch:
             verdict = by_id.get(lead.id)

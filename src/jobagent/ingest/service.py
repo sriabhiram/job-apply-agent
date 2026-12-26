@@ -71,7 +71,7 @@ def _ingest_emails(
     query: str,
     errors: list[str],
 ) -> None:
-    print(f"Step 1/2 ingest: scanning Gmail ({query})", flush=True)
+    print(f"Step 1/3 ingest: scanning Gmail ({query})", flush=True)
     for email in emails.fetch(query):
         run.emails_scanned += 1
         try:

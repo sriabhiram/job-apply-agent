@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 
 from jobagent.db.tables import Base, JobLeadRow
 from jobagent.evaluate import BATCH_SIZE, BatchEvaluation, Verdict, evaluate_new, prefilter
-from jobagent.llm import LLMUnavailable
+from jobagent.llm import LLMInvalidOutput, LLMModelNotFound, LLMUnavailable
 from tests.fakes import FakeLLM
 
 PROFILE = {
@@ -154,6 +154,33 @@ def test_evaluate_stops_cleanly_when_llm_is_unavailable(session, capsys):
     statuses = [r.status for r in session.query(JobLeadRow).order_by(JobLeadRow.id)]
     assert statuses == ["matched"] * 10 + ["new"] * 5
     assert "Gemini unavailable" in capsys.readouterr().out
+
+
+def test_evaluate_skips_a_batch_with_invalid_output(session, capsys):
+    state = {"n": 0}
+
+    def first_batch_bad(prompt, schema):
+        state["n"] += 1
+        if state["n"] == 1:
+            raise LLMInvalidOutput("no valid output")
+        return _score_all(prompt, schema)
+
+    session.add_all([_lead(n) for n in range(1, 16)])  # 2 batches
+    session.commit()
+    assert evaluate_new(session, PROFILE, "resume", FakeLLM(first_batch_bad)) == 5
+    statuses = [r.status for r in session.query(JobLeadRow).order_by(JobLeadRow.id)]
+    assert statuses == ["new"] * 10 + ["matched"] * 5
+    assert "batch returned invalid output" in capsys.readouterr().out
+
+
+def test_evaluate_lets_a_missing_model_error_propagate(session):
+    def missing(prompt, schema):
+        raise LLMModelNotFound("no such model")
+
+    session.add(_lead(1))
+    session.commit()
+    with pytest.raises(LLMModelNotFound):
+        evaluate_new(session, PROFILE, "resume", FakeLLM(missing))
 
 
 @pytest.mark.parametrize("session", [False, True], indirect=True, ids=["keep", "expire"])

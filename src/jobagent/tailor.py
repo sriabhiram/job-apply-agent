@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from jobagent.db.tables import JobLeadRow
 from jobagent.evaluate import JD_CHARS
-from jobagent.llm import LLMClient, LLMUnavailable
+from jobagent.llm import LLMClient, LLMInvalidOutput, LLMModelNotFound, LLMUnavailable
 from jobagent.profile import write_docx
 from jobagent.settings import Settings
 from jobagent.status import ERROR, KIT_READY, MATCHED, TAILOR_FAILED
@@ -275,8 +275,14 @@ def tailor_matched(
         except LLMUnavailable as exc:
             print(f"  Gemini unavailable ({exc}): stopping. Rerun later to continue.", flush=True)
             break
-        except errors.APIError:  # bad key or request: not this job's fault, so stop the run
+        except (errors.APIError, LLMModelNotFound):  # bad key, request or config: stop the run
             raise
+        except LLMInvalidOutput as exc:
+            lead.status = ERROR
+            lead.reason = f"{lead.reason or ''} | tailoring failed: {exc}".strip(" |")
+            session.commit()
+            print(f"  error {lead.title} at {lead.company}: {exc}", flush=True)
+            continue
         except TailorRejected as exc:
             lead.status = TAILOR_FAILED
             lead.reason = f"{lead.reason or ''} | tailoring rejected: {exc}".strip(" |")

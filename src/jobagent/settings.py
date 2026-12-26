@@ -84,18 +84,20 @@ class Settings(BaseSettings):
         ),
     )
     # Flash-Lite has the roomiest free tier (about 500 requests/day, 15/min at the time of writing).
-    gemini_model: str = "gemini-flash-lite-latest"
+    gemini_model: str = "gemini-3.5-flash-lite"
     # Minimum seconds between Gemini calls from evaluate/tailor (5s = 12 requests per minute).
     gemini_min_interval_seconds: float = 5.0
-    # Ordered chain of PINNED Gemini model versions. When one is overloaded (429/503) the next
-    # is tried; each model has its own free-tier quota. `-latest` aliases are rejected.
-    gemini_models: str = "gemini-2.5-flash,gemini-2.5-flash-lite"
-    # Seconds to wait between retries of the same model after a 429/503.
+    # Ordered chain of PINNED Gemini model versions. When one is overloaded (429, 500, 502, 503,
+    # 504 or a transport error) the next is tried; each model has its own free-tier quota.
+    # `-latest` aliases are rejected.
+    gemini_models: str = "gemini-3.8-flash,gemini-3.5-flash-lite,gemini-2.5-flash-lite"
+    # Seconds to wait between retries of the same model after a 429, 500, 502, 503,
+    # 504 or a transport error.
     llm_backoff_seconds: str = "5,15,30"
     # Hard cap on Gemini attempts per process run (every attempt counts).
     llm_budget_per_run: int = Field(default=60, ge=1)
     # Max tailored resume/cover-letter kits built per daily run.
-    daily_kit_cap: int = 10
+    daily_kit_cap: int = Field(default=10, ge=1)
 
     # Candidate profile + preferences (YAML) and where tailored files are written.
     profile_file: str = "profile.yaml"

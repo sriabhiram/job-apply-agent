@@ -13,11 +13,11 @@ from jobagent.evaluate import evaluate_new
 from jobagent.ingest.gmail import authorize, build_client
 from jobagent.ingest.service import run_ingest
 from jobagent.jd.linkedin_guest import LinkedInGuestClient
-from jobagent.llm import LLMClient
+from jobagent.llm import LLMClient, LLMModelNotFound
 from jobagent.llm_log import db_recorder
 from jobagent.profile import load_profile, read_resume
 from jobagent.settings import get_settings
-from jobagent.status import KIT_READY
+from jobagent.status import KIT_READY, TAILOR_FAILED
 from jobagent.storage import ObjectStore
 from jobagent.tailor import tailor_matched
 
@@ -61,9 +61,9 @@ def _cmd_daily() -> int:
     """Ingest alert emails, score new jobs, then build tailored kits for the best matches."""
     settings = get_settings()
     _require_gemini_key(settings)  # fail fast, before the slow ingest
-    code = _cmd_ingest()
     profile = load_profile(settings)
     resume = read_resume(profile["resume_file"])
+    code = _cmd_ingest()
     engine = make_engine(settings.database_url)
     llm = LLMClient(settings, recorder=db_recorder(engine))
     try:
@@ -78,6 +78,9 @@ def _cmd_daily() -> int:
             "Check GOOGLE_API_KEY / model names in settings.",
             file=sys.stderr,
         )
+        return 1
+    except LLMModelNotFound as exc:
+        print(f"Gemini error: {exc}", file=sys.stderr)
         return 1
     print(
         f"Done: {matched} newly matched, {kits} kits built. Gemini calls this run: {llm.calls}. "
@@ -100,7 +103,18 @@ def _cmd_status() -> int:
         )
         for lead in ready:
             print(f"  [{lead.score}] {lead.title} at {lead.company}: {lead.reason}")
+            print(f"       url: {lead.url}")
             print(f"       files: {lead.resume_path}")
+        failed = session.scalars(
+            select(JobLeadRow)
+            .where(JobLeadRow.status == TAILOR_FAILED)
+            .order_by(JobLeadRow.score.desc())
+        ).all()
+        if failed:
+            print("tailor_failed (no kit built):")
+            for lead in failed:
+                print(f"  {lead.title} at {lead.company}: {lead.reason}")
+                print(f"       url: {lead.url}")
     return 0
 
 

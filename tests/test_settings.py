@@ -67,3 +67,15 @@ def test_bad_backoffs_are_rejected(make_settings, value):
 def test_non_positive_budget_is_rejected(make_settings):
     with pytest.raises(ValidationError):
         make_settings(llm_budget_per_run=0)
+
+
+def test_default_models_are_pinned_and_current(make_settings):
+    s = make_settings()
+    assert s.model_chain == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+    assert s.gemini_model == "gemini-3.5-flash-lite"
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_non_positive_daily_kit_cap_is_rejected(make_settings, value):
+    with pytest.raises(ValidationError):
+        make_settings(daily_kit_cap=value)

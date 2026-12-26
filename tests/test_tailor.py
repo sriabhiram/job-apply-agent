@@ -6,7 +6,7 @@ from sqlalchemy.pool import StaticPool
 
 from jobagent import tailor
 from jobagent.db.tables import Base, JobLeadRow
-from jobagent.llm import LLMUnavailable
+from jobagent.llm import LLMInvalidOutput, LLMModelNotFound, LLMUnavailable
 from jobagent.profile import read_resume
 from jobagent.tailor import (
     Tailored,
@@ -738,6 +738,36 @@ def test_unexpected_error_marks_only_that_job(session, make_settings):
     assert by_n["1"].status == "error"
     assert by_n["1"].reason == "fits | tailoring failed: RuntimeError('disk full')"
     assert by_n["2"].status == "kit_ready"
+
+
+def test_invalid_output_marks_only_that_job(session, make_settings):
+    _matched(session, 1, 90)
+    _matched(session, 2, 80)
+    outputs = iter([LLMInvalidOutput("no valid output"), good()])
+
+    def handler(prompt, schema):
+        item = next(outputs)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    assert tailor_matched(session, PROFILE, BASE, FakeLLM(handler), make_settings()) == 1
+    by_n = {r.external_job_id: r for r in session.query(JobLeadRow)}
+    assert by_n["1"].status == "error"
+    assert by_n["1"].reason == "fits | tailoring failed: no valid output"
+    assert by_n["2"].status == "kit_ready"
+
+
+def test_missing_model_stops_tailoring_and_leaves_jobs_matched(session, make_settings):
+    _matched(session, 1, 90)
+    _matched(session, 2, 80)
+
+    def missing(prompt, schema):
+        raise LLMModelNotFound("no such model")
+
+    with pytest.raises(LLMModelNotFound):
+        tailor_matched(session, PROFILE, BASE, FakeLLM(missing), make_settings())
+    assert {r.status for r in session.query(JobLeadRow)} == {"matched"}
 
 
 def test_no_transaction_is_open_during_the_llm_call(session, make_settings):

@@ -5,7 +5,13 @@ import pytest
 from google.genai import errors
 from pydantic import BaseModel
 
-from jobagent.llm import CallRecord, LLMClient, LLMUnavailable
+from jobagent.llm import (
+    CallRecord,
+    LLMClient,
+    LLMInvalidOutput,
+    LLMModelNotFound,
+    LLMUnavailable,
+)
 
 
 class Out(BaseModel):
@@ -220,3 +226,65 @@ def test_gemini_client_has_a_request_timeout(make_settings, monkeypatch):
     monkeypatch.setattr("jobagent.llm.genai.Client", lambda **kwargs: captured.update(kwargs))
     LLMClient(make_settings())
     assert captured["http_options"].timeout == 60_000
+
+
+def test_404_on_every_model_is_a_configuration_error(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(404), _err(404)])
+    with pytest.raises(LLMModelNotFound, match="m1, m2.*JOBAGENT_GEMINI_MODELS"):
+        client.ask("p", Out, "score")
+    assert not issubclass(LLMModelNotFound, LLMUnavailable)
+    # later calls skip the missing models: same error, no budget spent
+    with pytest.raises(LLMModelNotFound):
+        client.ask("p", Out, "score")
+    assert seen == ["m1", "m2"] and client.calls == 2
+
+
+def test_invalid_output_from_every_model_is_a_per_prompt_error(make_settings):
+    client, seen, _, _ = _client(make_settings, [None] * 4 + [Out(answer="ok")])
+    with pytest.raises(LLMInvalidOutput, match="m1, m2"):
+        client.ask("p", Out, "score")
+    assert not issubclass(LLMInvalidOutput, LLMUnavailable)
+    # invalid output does not put a model out of use
+    assert client.ask("p2", Out, "score").answer == "ok"
+    assert seen == ["m1", "m1", "m2", "m2", "m1"]
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [
+        [_err(404), None, None],
+        [_err(404), _err(503), _err(503), _err(503)],
+        [None, None, _err(503), _err(503), _err(503)],
+    ],
+    ids=["404+invalid", "404+unavailable", "invalid+unavailable"],
+)
+def test_mixed_failures_stay_llm_unavailable(make_settings, outcomes):
+    client, seen, _, _ = _client(make_settings, outcomes)
+    with pytest.raises(LLMUnavailable):
+        client.ask("p", Out, "score")
+    assert len(seen) == len(outcomes)
+
+
+def test_a_404_model_is_skipped_on_later_calls(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(404), Out(answer="a"), Out(answer="b")])
+    client.ask("p", Out, "score")
+    client.ask("p", Out, "score")
+    assert seen == ["m1", "m2", "m2"]
+
+
+def test_an_exhausted_model_is_skipped_for_the_rest_of_the_run(make_settings):
+    client, seen, sleeps, _ = _client(
+        make_settings, [_err(503)] * 3 + [Out(answer="a"), Out(answer="b")]
+    )
+    client.ask("p", Out, "score")
+    assert client.ask("p", Out, "score").answer == "b"
+    assert seen == ["m1", "m1", "m1", "m2", "m2"] and sleeps == [1.0, 2.0]
+
+
+def test_when_every_model_is_cooling_no_budget_is_spent(make_settings):
+    client, seen, _, _ = _client(make_settings, [_err(503)] * 6)
+    with pytest.raises(LLMUnavailable):
+        client.ask("p", Out, "score")
+    with pytest.raises(LLMUnavailable):
+        client.ask("p", Out, "score")
+    assert len(seen) == 6 and client.calls == 6

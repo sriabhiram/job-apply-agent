@@ -222,3 +222,8 @@ def test_failed_run_is_still_recorded_in_the_database(app_session):
     _ingest(app_session, Broken(), FakeJD(lambda _id: None))
     app_session.rollback()  # only committed rows remain
     assert app_session.scalars(select(RunRow.status)).all() == ["failed"]
+
+
+def test_ingest_is_labelled_as_step_one_of_three(session, capsys):
+    _ingest(session, FakeEmails([]), FakeJD(lambda _id: None))
+    assert "Step 1/3 ingest" in capsys.readouterr().out
