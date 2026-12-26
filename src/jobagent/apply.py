@@ -13,7 +13,7 @@ from jobagent.db.tables import JobLeadRow
 from jobagent.llm import LLMClient, LLMUnavailable
 from jobagent.settings import Settings
 from jobagent.status import APPLIED, ERROR, KIT_READY, MATCHED, SKIPPED
-from jobagent.tailor import tailor_lead
+from jobagent.tailor import TailorRejected, tailor_lead
 
 CHOICES = {"a": APPLIED, "s": SKIPPED, "f": ERROR}
 
@@ -64,6 +64,9 @@ async def apply_ready(
             except LLMUnavailable as exc:
                 print(f"    Gemini unavailable ({exc}): stopping. Rerun later.")
                 return
+            except TailorRejected as exc:
+                print(f"    could not tailor safely ({exc}): skipping this job")
+                continue
             session.commit()
         print(f"    files: {Path(lead.resume_path).parent}")
         agent = Agent(
