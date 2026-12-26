@@ -761,7 +761,7 @@ def evaluate_new(session: Session, profile: dict, resume: str, llm: LLMClient) -
     return matched
 ```
 
-Imports for this module: `from math import ceil`, `yaml`, `from fuzzywuzzy`-no: `from rapidfuzz import fuzz`, `pydantic BaseModel, Field`, `select`, `Session`, `JobLeadRow`, `LLMClient, LLMUnavailable`, `from jobagent.status import MATCHED, NEW, SKIPPED`, `from jobagent.textutil import mentions`.
+Imports for this module: `from math import ceil`, `yaml`, `from rapidfuzz import fuzz`, `pydantic BaseModel, Field`, `select`, `Session`, `JobLeadRow`, `LLMClient, LLMUnavailable`, `from jobagent.status import MATCHED, NEW, SKIPPED`, `from jobagent.textutil import mentions`.
 
 - [ ] **Step 5: Create `tests/test_evaluate.py`.** Move from `tests/test_pipeline.py` verbatim: the `PROFILE`, `GOOD_JD` constants, the `_lead` helper, `_score_all`, and the prefilter tests (`test_prefilter`, `test_prefilter_without_skills_only_uses_other_rules`, `test_prefilter_skill_match_is_whole_word_and_handles_symbols`). Import `prefilter`, `evaluate_new`, `BATCH_SIZE`, `BatchEvaluation`, `Verdict` from `jobagent.evaluate`. Change `_score_all(prompt, schema, score=80, apply=True)` to drop the `_settings` parameter. Use this session fixture (mirrors production `session_scope`) and rewritten evaluate tests:
 
