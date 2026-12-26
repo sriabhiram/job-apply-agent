@@ -246,6 +246,305 @@ def test_common_bullet_verbs_are_not_claims(verb):
     assert check(good(resume_markdown=f"# Ada Lovelace\n- {verb} services")) == []
 
 
+# ------------------------------------------------------------ faithful prose is accepted
+
+BASE_BACKEND = """Priya Nair
+priya@example.com | +91 98450 12345 | Bengaluru
+Software Engineer II, Flipkart, Jul 2018 - Feb 2021
+- Built order services in Java and Spring Boot with MySQL and Redis.
+- Reduced checkout latency by 35% and supported the on-call rotation.
+- Packaged services with Docker and deployed them on AWS.
+- Mentored 3 interns and used Git on Linux.
+B.E. in Information Science, 2018
+"""
+
+RESUME_BACKEND = """# Priya Nair
+Phone: +91 98450 12345
+Email: priya@example.com
+Location: Bengaluru
+## SUMMARY
+Dedicated Software Engineer with hands-on Production experience in Java services.
+## Technical Proficiencies
+### Frameworks
+- Spring Boot
+### Databases
+- MySQL, Redis
+### Cloud and Version Control
+- AWS, Docker, Git
+### Operating Systems
+- Linux
+## Experience
+### Software Engineer II | Flipkart | Jul 2018 to Feb 2021
+- Engineered order services in Java and Spring Boot.
+- Boosted checkout speed, cutting latency by 35%.
+- Containerized services with Docker.
+- Enabled repeatable Deployment on AWS.
+- Guided 3 interns.
+- Ensured smooth Production Support.
+## ADDITIONAL
+- Open to Interview at short notice.
+## Education
+- B.E. in Information Science, 2018
+"""
+
+LETTER_BACKEND = """Dear Hiring Manager,
+
+I am writing to apply for the Senior Backend Engineer position at Razorpay. My Development \
+work at Flipkart centred on Java, Spring Boot and MySQL.
+
+There I reduced checkout latency by 35%, mentored 3 interns and handled Production Support. \
+Containerized services on AWS are familiar ground for me.
+
+I would welcome an Interview. Thank you for your consideration.
+
+Sincerely,
+Priya Nair"""
+
+BASE_DATA = """Rahul Verma
+rahul@example.com
+linkedin.com/in/rahulverma
+Data Analyst, Meesho, Mar 2021 - Present
+- Built sales dashboards in Tableau and SQL for 12 category managers.
+- Automated weekly reports with Python and Airflow.
+- Cleaned data in a Snowflake warehouse.
+M.Sc in Statistics, University of Pune, 2020
+"""
+
+RESUME_DATA = """# Rahul Verma
+Email: rahul@example.com
+LinkedIn: linkedin.com/in/rahulverma
+## Profile
+Detail-oriented Data Analyst who enjoys turning Data into clear Reporting.
+## Core Skills
+- Languages: SQL, Python
+- Visualization Tools: Tableau
+- Data Platforms: Snowflake, Airflow
+## Professional Experience
+### Data Analyst, Meesho (Mar 2021 - Current)
+- Designed sales Dashboards in Tableau for 12 category managers.
+- Streamlined weekly Reporting with Python and Airflow.
+- Maintained clean data in the Snowflake Warehouse.
+- Partnered with Sales and Category teams on Analysis.
+## Education
+- M.Sc in Statistics, University of Pune, 2020
+"""
+
+LETTER_DATA = """Dear Hiring Team,
+
+Your opening for a Product Analyst at Swiggy caught my attention. At Meesho I work as a Data \
+Analyst, building Dashboards in Tableau and Reporting pipelines in Python.
+
+My background in Statistics from the University of Pune helps me ask careful questions of data. \
+I am keen to bring the same Analysis to Swiggy.
+
+Looking forward to hearing from you.
+
+Warm regards,
+Rahul Verma"""
+
+BASE_WEB = """Meera Iyer
+meera@example.com | github.com/meera
+Frontend Developer, Zoho, June 2019 - Present
+- Built customer portals with React and TypeScript.
+- Wrote component tests in Jest and reviewed pull requests.
+- Improved page load time by 2 seconds.
+- Worked with designers on accessibility.
+Open source: maintainer of a date picker library.
+B.Tech in Computer Science, Anna University, 2019
+"""
+
+RESUME_WEB = """# Meera Iyer
+Email: meera@example.com
+GitHub: github.com/meera
+## Objective
+Motivated Frontend Developer focused on Accessibility and Performance.
+## Skills
+- Libraries and Frameworks: React, Jest
+- Programming Languages: TypeScript
+## Work History
+### Frontend Developer at Zoho, Jun 2019 to present
+- Developed customer Portals with React and TypeScript.
+- Strengthened Testing with Jest component tests.
+- Accelerated page load by 2 seconds.
+- Collaborated with Designers on Accessibility.
+- Performed Code Reviews of pull requests.
+## Open Source Projects
+- Maintainer of a date picker Library.
+## Education
+- B.Tech in Computer Science, Anna University, 2019
+"""
+
+LETTER_WEB = """Hello Hiring Team,
+
+The Frontend Engineer role at Freshworks interests me because it centres on React. I have spent \
+my time at Zoho building customer portals in React and TypeScript.
+
+Accessibility matters to me, and I enjoy Code Reviews. My Open Source work on a date picker \
+taught me to write clear documentation.
+
+Thanks and Best regards,
+Meera Iyer"""
+
+PAIRS = {
+    "backend": (
+        BASE_BACKEND,
+        RESUME_BACKEND,
+        LETTER_BACKEND,
+        "Priya Nair",
+        "Razorpay Senior Backend Engineer Bengaluru",
+    ),
+    "data": (
+        BASE_DATA,
+        RESUME_DATA,
+        LETTER_DATA,
+        "Rahul Verma",
+        "Swiggy Product Analyst Bengaluru",
+    ),
+    "web": (BASE_WEB, RESUME_WEB, LETTER_WEB, "Meera Iyer", "Freshworks Frontend Engineer Chennai"),
+}
+
+
+def bare(resume="", cover="Dear team,") -> Tailored:
+    return Tailored(
+        resume_markdown=resume, cover_letter=cover, employers=[], job_titles=[], skills=[]
+    )
+
+
+@pytest.mark.parametrize("pair", PAIRS)
+def test_realistic_faithful_pairs_pass(pair):
+    base, resume, cover, name, allowed = PAIRS[pair]
+    assert find_violations(bare(resume, cover), base, allowed, name) == []
+
+
+@pytest.mark.parametrize("pair", PAIRS)
+@pytest.mark.parametrize(
+    "line,flagged",
+    [
+        ("- Engineered services at Google.", ["Google"]),
+        ("- Containerized services with Kubernetes.", ["Kubernetes"]),
+        ("- Certified Kubernetes Administrator", ["Certified", "Kubernetes", "Administrator"]),
+        ("- Certified in Java", ["Certified"]),
+        ("## Certifications\n- AWS Solutions Architect", ["Solutions", "Architect"]),
+    ],
+)
+def test_fabrications_stay_flagged_among_faithful_prose(pair, line, flagged):
+    base, resume, cover, name, allowed = PAIRS[pair]
+    violations = find_violations(bare(f"{resume}\n{line}", cover), base, allowed, name)
+    for term in flagged:
+        if term.lower() not in base.lower():
+            assert f"term not in base resume: {term}" in violations
+
+
+@pytest.mark.parametrize(
+    "written,base",
+    [("REST APIs", "REST API"), ("REST API", "REST APIs"), ("Dashboard", "Dashboards")],
+)
+def test_singular_and_plural_match(written, base):
+    assert find_violations(bare(f"- Built {written}"), f"Built {base}") == []
+
+
+@pytest.mark.parametrize("word", ["Splunk", "Red", "Zed"])
+def test_only_long_titlecase_ed_words_are_skipped_at_line_start(word):
+    assert find_violations(bare(f"- {word} services"), BASE) == [f"term not in base resume: {word}"]
+
+
+def test_ed_words_are_still_checked_inside_a_line():
+    assert find_violations(bare("- Used Speed"), BASE) == ["term not in base resume: Speed"]
+
+
+# ------------------------------------------------------------ date range forms
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        "Jul 2018 to Present",
+        "Jul 2018 - now",
+        "Jul 2018 -- Present",
+        "Jul 2018 until ongoing",
+        "Jul 2018 \u2013 till date",
+    ],
+)
+def test_open_ended_forms_of_a_finished_job_are_flagged(written):
+    violations = find_violations(bare(f"Engineer, {written}"), BASE_BACKEND)
+    assert f"date range not in base resume: {written}" in violations
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["Mar 2021 - Current", "Mar 2021 to present", "March 2021 -- now", "Mar 2021 - till date"],
+)
+def test_current_job_can_be_written_in_any_form(written):
+    assert find_violations(bare(f"Data Analyst, {written}"), BASE_DATA) == []
+
+
+# ------------------------------------------------------------ the target job is not experience
+
+TARGET = dict(company="Razorpay", title="Senior Backend Engineer")
+
+
+def test_target_title_in_the_resume_is_flagged_but_fine_in_the_cover_letter(tmp_path):
+    good_kit = bare(RESUME_BACKEND, LETTER_BACKEND)
+    claimed = bare(RESUME_BACKEND + "### Senior Backend Engineer | Flipkart\n", LETTER_BACKEND)
+    answers = iter([claimed, good_kit])
+    llm = FakeLLM(lambda p, s: next(answers))
+    lead = _lead(1, **TARGET)
+    lead.id = 1
+    tailor_lead(lead, {"name": "Priya Nair"}, BASE_BACKEND, llm, str(tmp_path))
+    retry = llm.calls[1][1]
+    assert "- term not in base resume: Senior" in retry
+    assert "- term not in base resume: Backend" in retry
+    assert "ONLY in the cover letter, never as experience in the resume" in llm.calls[0][1]
+
+
+def test_target_company_and_numbers_are_not_allowed_in_the_resume():
+    out = bare("- Engineer at Razorpay, Level 7")
+    assert find_violations(out, BASE_BACKEND, "Razorpay Engineer Level 7") == [
+        "number or date not in base resume: 7",
+        "term not in base resume: Razorpay",
+        "term not in base resume: Level",
+    ]
+
+
+# ------------------------------------------------------------ company and role matching
+
+
+@pytest.mark.parametrize(
+    "company,title",
+    [
+        ("Acme Private Limited", "Senior Python Developer"),
+        ("Acme Pvt. Ltd.", "Senior Python Developer"),
+        ("Acme, Inc.", "Sr. Python Developer"),
+        ("Acme LLC", "Sr Python Developer [Remote]"),
+        ("Acme GmbH", "Senior Python Developer | Payments Team"),
+        ("Acme Corporation", "Senior Python Developer - Platform (India) [R-12]"),
+    ],
+)
+def test_legal_suffixes_and_title_noise_are_ignored(tmp_path, company, title):
+    lead = _lead(1, company=company, title=title)
+    lead.id = 1
+    llm = FakeLLM(lambda p, s: good())
+    tailor_lead(lead, PROFILE, BASE, llm, str(tmp_path))
+    assert [step for step, _ in llm.calls] == ["tailor"]
+
+
+def test_sr_in_the_letter_matches_senior_in_the_title(tmp_path):
+    cover = "Dear team,\n\nI am applying for the Sr. Python Developer role at Acme."
+    lead = _lead(1)
+    lead.id = 1
+    llm = FakeLLM(lambda p, s: good(cover_letter=cover))
+    tailor_lead(lead, PROFILE, BASE, llm, str(tmp_path))
+    assert lead.resume_path is not None
+
+
+def test_non_legal_company_words_are_still_required(tmp_path):
+    lead = _lead(1, company="Acme Technologies")
+    lead.id = 1
+    with pytest.raises(TailorRejected) as info:
+        tailor_lead(lead, PROFILE, BASE, FakeLLM(lambda p, s: good()), str(tmp_path))
+    assert info.value.violations == ["cover letter does not mention the company: Acme Technologies"]
+
+
 # ------------------------------------------------------------ tailor_lead
 
 
