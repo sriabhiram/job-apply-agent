@@ -1417,3 +1417,9 @@ def _cmd_status() -> int:
 git add -A src tests README.md .env.example
 git commit -m "feat: daily command scores and tailors; unwire apply; short transactions in ingest"
 ```
+
+---
+
+## Amendments (from task reviews)
+
+- **Task 2:** `RETRYABLE_CODES` is `{429, 500, 502, 503, 504}`. Transport errors (connection reset, timeout) are treated like a 503: recorded, backed off, then fall through to the next model. The Gemini client has a request timeout (60 s). A failing call-log recorder is logged with `logger.warning(..., exc_info=True)`, not silently dropped. Settings reject non-numeric or negative backoffs and a non-positive budget at load time.
