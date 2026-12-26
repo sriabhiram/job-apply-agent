@@ -1,3 +1,6 @@
+import logging
+
+import httpx
 import pytest
 from google.genai import errors
 from pydantic import BaseModel
@@ -99,18 +102,24 @@ def test_non_retryable_client_error_propagates(make_settings):
 
 
 def test_unknown_model_404_moves_to_next_model(make_settings):
-    client, seen, _, _ = _client(make_settings, [_err(404), Out(answer="ok")])
+    client, seen, _, records = _client(make_settings, [_err(404), Out(answer="ok")])
     assert client.ask("p", Out, "score").answer == "ok"
     assert seen == ["m1", "m2"]
+    assert _statuses(records) == ["error", "ok"]
 
 
-def test_a_failing_recorder_never_breaks_a_call(make_settings):
+def test_a_failing_recorder_never_breaks_a_call(make_settings, caplog):
     def boom(_record):
         raise RuntimeError("db down")
 
     settings = make_settings(gemini_models="m1")
     client = LLMClient(settings, generate=lambda m, p, s: Out(answer="ok"), recorder=boom)
-    assert client.ask("p", Out, "score").answer == "ok"
+    with caplog.at_level(logging.WARNING, logger="jobagent.llm"):
+        assert client.ask("p", Out, "score").answer == "ok"
+    [log] = [r for r in caplog.records if r.name == "jobagent.llm"]
+    assert log.levelno == logging.WARNING
+    assert log.getMessage() == "llm call log failed"
+    assert log.exc_info[0] is RuntimeError
 
 
 def test_calls_are_spaced_by_the_minimum_interval(make_settings):
@@ -143,3 +152,71 @@ def test_db_recorder_writes_llm_calls_rows():
     with Session(engine) as session:
         row = session.scalars(select(LlmCallRow)).one()
     assert (row.step, row.model, row.status, row.duration_ms) == ("score", "m1", "ok", 12)
+
+
+@pytest.mark.parametrize("code", [500, 502, 504])
+def test_server_errors_are_retried(make_settings, code):
+    client, seen, sleeps, records = _client(make_settings, [_err(code), Out(answer="ok")])
+    assert client.ask("p", Out, "score").answer == "ok"
+    assert seen == ["m1", "m1"] and sleeps == [1.0]
+    assert _statuses(records) == ["retry", "ok"]
+
+
+@pytest.mark.parametrize("exc_class", [httpx.ConnectError, httpx.ReadTimeout, httpx.ReadError])
+def test_transport_errors_back_off_then_fall_through(make_settings, exc_class):
+    failures = [exc_class("boom") for _ in range(3)]
+    client, seen, sleeps, records = _client(make_settings, [*failures, Out(answer="ok")])
+    assert client.ask("p", Out, "score").answer == "ok"
+    assert seen == ["m1", "m1", "m1", "m2"] and sleeps == [1.0, 2.0]
+    assert _statuses(records) == ["retry", "retry", "unavailable", "ok"]
+
+
+def test_transport_errors_on_every_model_raise_llm_unavailable(make_settings):
+    client, seen, _, _ = _client(make_settings, [httpx.ConnectError("down")] * 6)
+    with pytest.raises(LLMUnavailable):
+        client.ask("p", Out, "score")
+    assert len(seen) == 6
+
+
+def test_a_transport_error_counts_for_pacing(make_settings):
+    now, sleeps = [100.0], []
+    queue = iter([httpx.ReadTimeout("slow"), Out(answer="ok")])
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    def generate(model, prompt, schema):
+        item = next(queue)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    settings = make_settings(
+        gemini_models="m1", llm_backoff_seconds="1", gemini_min_interval_seconds=5
+    )
+    client = LLMClient(settings, generate=generate, sleep=sleep, clock=lambda: now[0])
+    client.ask("p", Out, "t")
+    assert sleeps == [1.0, 4.0]
+
+
+def test_no_backoff_sleep_once_the_budget_is_spent(make_settings):
+    client, seen, sleeps, records = _client(make_settings, [_err(503)], llm_budget_per_run=1)
+    with pytest.raises(LLMUnavailable, match="budget"):
+        client.ask("p", Out, "score")
+    assert len(seen) == 1 and sleeps == []
+    assert _statuses(records) == ["retry"]
+
+
+def test_budget_spent_during_the_invalid_output_retry(make_settings):
+    client, seen, _, records = _client(make_settings, [None], llm_budget_per_run=1)
+    with pytest.raises(LLMUnavailable, match="budget"):
+        client.ask("p", Out, "score")
+    assert len(seen) == 1 and _statuses(records) == ["invalid"]
+
+
+def test_gemini_client_has_a_request_timeout(make_settings, monkeypatch):
+    captured = {}
+    monkeypatch.setattr("jobagent.llm.genai.Client", lambda **kwargs: captured.update(kwargs))
+    LLMClient(make_settings())
+    assert captured["http_options"].timeout == 60_000

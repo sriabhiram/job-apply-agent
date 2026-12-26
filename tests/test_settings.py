@@ -51,3 +51,19 @@ def test_model_chain_and_backoffs_are_parsed(make_settings):
 def test_latest_alias_is_rejected(make_settings):
     with pytest.raises(ValidationError):
         make_settings(gemini_models="gemini-flash-lite-latest")
+
+
+def test_latest_alias_is_rejected_in_any_case(make_settings):
+    with pytest.raises(ValidationError):
+        make_settings(gemini_models="gemini-flash-LATEST")
+
+
+@pytest.mark.parametrize("value", ["5,x", "-1", "5,-1", "nan", "inf"])
+def test_bad_backoffs_are_rejected(make_settings, value):
+    with pytest.raises(ValidationError):
+        make_settings(llm_backoff_seconds=value)
+
+
+def test_non_positive_budget_is_rejected(make_settings):
+    with pytest.raises(ValidationError):
+        make_settings(llm_budget_per_run=0)

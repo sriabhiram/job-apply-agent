@@ -1,3 +1,4 @@
+import math
 from functools import lru_cache
 
 from pydantic import AliasChoices, Field, field_validator
@@ -12,6 +13,10 @@ def _psycopg_url(url: str | None) -> str | None:
         if url.startswith(prefix):
             return "postgresql+psycopg://" + url[len(prefix) :]
     return url
+
+
+def _split_csv(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
 
 
 class Settings(BaseSettings):
@@ -88,7 +93,7 @@ class Settings(BaseSettings):
     # Seconds to wait between retries of the same model after a 429/503.
     llm_backoff_seconds: str = "5,15,30"
     # Hard cap on Gemini attempts per process run (every attempt counts).
-    llm_budget_per_run: int = 60
+    llm_budget_per_run: int = Field(default=60, ge=1)
     # Max tailored resume/cover-letter kits built per daily run.
     daily_kit_cap: int = 10
 
@@ -113,20 +118,29 @@ class Settings(BaseSettings):
     @field_validator("gemini_models")
     @classmethod
     def _pinned_models_only(cls, value: str) -> str:
-        names = [m.strip() for m in value.split(",") if m.strip()]
+        names = _split_csv(value)
         if not names:
             raise ValueError("JOBAGENT_GEMINI_MODELS must list at least one model")
-        if any("latest" in name for name in names):
+        if any("latest" in name.lower() for name in names):
             raise ValueError("use pinned Gemini model versions, not -latest aliases")
+        return value
+
+    @field_validator("llm_backoff_seconds")
+    @classmethod
+    def _non_negative_backoffs(cls, value: str) -> str:
+        for item in _split_csv(value):
+            seconds = float(item)  # ValueError for a non-number
+            if not math.isfinite(seconds) or seconds < 0:
+                raise ValueError("JOBAGENT_LLM_BACKOFF_SECONDS entries must be 0 or more")
         return value
 
     @property
     def model_chain(self) -> list[str]:
-        return [m.strip() for m in self.gemini_models.split(",") if m.strip()]
+        return _split_csv(self.gemini_models)
 
     @property
     def backoffs(self) -> list[float]:
-        return [float(x) for x in self.llm_backoff_seconds.split(",") if x.strip()]
+        return [float(x) for x in _split_csv(self.llm_backoff_seconds)]
 
     @property
     def migration_database_url(self) -> str:

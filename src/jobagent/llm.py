@@ -1,17 +1,20 @@
 """Every Gemini call goes through here: pinned model chain, backoff, per-run budget, call log."""
 
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
 from jobagent.settings import Settings
 
-RETRYABLE_CODES = {429, 500, 503}
+RETRYABLE_CODES = {429, 500, 502, 503, 504}
+REQUEST_TIMEOUT_MS = 60_000  # types.HttpOptions.timeout is in milliseconds
 _FAILED = object()  # this model is exhausted; try the next one
 
 Generate = Callable[[str, str, type[BaseModel]], Any]  # (model, prompt, schema) -> parsed
@@ -30,7 +33,9 @@ class CallRecord:
 
 
 def _gemini_generate(api_key: str | None) -> Generate:
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key, http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_MS)
+    )
 
     def generate(model: str, prompt: str, schema: type[BaseModel]):
         response = client.models.generate_content(
@@ -85,13 +90,15 @@ class LLMClient:
                 parsed = self._generate(model, prompt, schema)
                 if not isinstance(parsed, schema):
                     raise ValueError("response did not match the schema")
-            except errors.APIError as exc:
-                if exc.code in RETRYABLE_CODES:
+            # httpx.TransportError: timeouts and connection failures, treated like a 503.
+            except (errors.APIError, httpx.TransportError) as exc:
+                if isinstance(exc, httpx.TransportError) or exc.code in RETRYABLE_CODES:
                     delay = next(waits, None)
                     status = "retry" if delay is not None else "unavailable"
                     self._record(step, model, status, started)
                     if delay is None:
                         return _FAILED
+                    self._check_budget()  # don't wait for a retry that can't happen
                     self._sleep(delay)
                     continue
                 self._record(step, model, "error", started)
@@ -107,9 +114,12 @@ class LLMClient:
             self._record(step, model, "ok", started)
             return parsed
 
-    def _spend_budget(self) -> None:
+    def _check_budget(self) -> None:
         if self.calls >= self.budget:
             raise LLMUnavailable(f"per-run budget of {self.budget} Gemini calls is spent")
+
+    def _spend_budget(self) -> None:
+        self._check_budget()
         self.calls += 1
 
     def _pace(self) -> None:
@@ -126,4 +136,4 @@ class LLMClient:
         try:
             self._recorder(record)
         except Exception:  # noqa: BLE001 - call logging must never break a run
-            pass
+            logging.getLogger(__name__).warning("llm call log failed", exc_info=True)
