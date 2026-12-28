@@ -28,6 +28,7 @@ Gmail -> Ingest -> Dedupe -> Fetch JD -> Score -> Tailor + fact check -> you rev
 | Email | Gmail API, read-only (`google-api-python-client`) |
 | HTTP and parsing | `httpx`, `tenacity`, `beautifulsoup4` + `lxml`, `rapidfuzz` |
 | Resume output | `python-docx` (DOCX only) |
+| Dashboard | FastAPI, Jinja2, HTMX (served locally by `uvicorn`) |
 
 ## Safety principles
 
@@ -49,9 +50,9 @@ The MVP is deliberately small: run `uv run jobagent daily`, open the files liste
 | `uv run jobagent status` | Counts per status, plus each `kit_ready` job with its id, score, reason, job URL and resume path (the cover letter is in the same folder), and each `tailor_failed` or `error` job with its URL and reason. |
 | `uv run jobagent applied <id> [<id> ...]` | Run this after you apply (ids from `status`). Marks the job `applied`, zips its kit folder to `output/archive/<folder>.zip` (kept for good) and deletes the folder. |
 | `uv run jobagent cleanup` | Deletes kit folders whose `resume.docx` is older than `JOBAGENT_KIT_MAX_AGE_DAYS` and marks those jobs `expired`. `daily` runs it for you. Applied jobs and `output/archive/` are never touched. |
-| `uv run jobagent web` | Opens the dashboard at http://127.0.0.1:8000 (this machine only). Tabs Ready, Later, Applied and Dismissed; each job has its score, reason, matched skills and an Open job link. **Tailor** builds the resume and cover letter for one job (about 30 seconds; at most `JOBAGENT_WEB_TAILOR_DAILY_BUDGET` Gemini calls a day), then shows download links. **Applied**, **Later** and **Dismiss** replace the `applied` command. **Run now** starts `jobagent daily` in the background and shows its output. |
+| `uv run jobagent web` | Opens the dashboard at http://127.0.0.1:8000 (this machine only). Tabs Ready, Later, Applied and Dismissed; each job has its score, reason, matched skills and an Open job link. **Tailor** builds the resume and cover letter for one job (about 30 seconds; at most `JOBAGENT_WEB_TAILOR_DAILY_BUDGET` Gemini calls a day), then shows download links. **Applied** does what the `applied` command does; **Later** parks a job and **Dismiss** drops it and deletes its kit. **Run now** starts `jobagent daily` in the background and shows its output. |
 
-Job states: `new` -> `matched` or `skipped`, then `matched` -> `kit_ready` or `tailor_failed` (the fact check rejected the documents). A job that hits an unexpected error, or gets only invalid model output, while tailoring is marked `error`. A job already seen (unique `dedupe_key`) is never added again.
+Job states: `new` -> `matched` or `skipped`, then `matched` -> `tailoring` (while the kit is built) -> `kit_ready` or `tailor_failed` (the fact check rejected the documents). From there you mark a job `applied`, `later` or `dismissed`; a kit left alone too long makes the job `expired`. A job that hits an unexpected error, or gets only invalid model output, while tailoring is marked `error`. A job already seen (unique `dedupe_key`) is never added again.
 
 The browser-agent apply code is kept in `src/jobagent/apply.py` but is not wired into the CLI; it is the only user of the `browser-use` dependency.
 
@@ -69,7 +70,7 @@ The browser-agent apply code is kept in `src/jobagent/apply.py` but is not wired
 
 Run it daily with cron, for example `0 8 * * * cd /path/to/job-apply-agent && uv run jobagent daily >> daily.log 2>&1`.
 
-Neon (Postgres, Auth, Object Storage) is declared in `neon.ts`. `uv run jobagent check-services` tests all three end to end. The MVP only uses Postgres; Auth and Object Storage are for the planned dashboard.
+Neon (Postgres, Auth, Object Storage) is declared in `neon.ts`. `uv run jobagent check-services` tests all three end to end. The MVP only uses Postgres; Auth and Object Storage are for the later dashboard login and cloud deployment.
 
 Run the tests with `uv run pytest`.
 

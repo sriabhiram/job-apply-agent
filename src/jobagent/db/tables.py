@@ -46,7 +46,7 @@ class JobLeadRow(Base):
     jd_source: Mapped[str | None] = mapped_column(String(20))
     # Skills from the resume that the job asks for, as reported by the scorer.
     matched_skills: Mapped[list | None] = mapped_column(JSON)
-    # Set while the dashboard builds this job's kit (status `tailoring`).
+    # Set while the dashboard or the daily run builds this job's kit (status `tailoring`).
     tailor_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

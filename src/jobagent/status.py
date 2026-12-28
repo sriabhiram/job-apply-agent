@@ -1,7 +1,7 @@
 """Lead lifecycle statuses stored in `job_leads.status`.
 
 new -> matched -> kit_ready -> notified -> applied | dismissed | later
-matched | tailor_failed -> tailoring (dashboard Tailor) -> kit_ready | tailor_failed | matched
+matched | tailor_failed -> tailoring (Tailor or daily) -> kit_ready | tailor_failed | matched
 new -> skipped (prefilter or low score);  matched -> tailor_failed;  any -> error | expired
 The JD stage is tracked separately in `job_leads.jd_status`.
 """
