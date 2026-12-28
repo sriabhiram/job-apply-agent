@@ -3,6 +3,7 @@
 import plistlib
 import re
 import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 
 from google.genai import errors
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from jobagent.claims import claim, release
 from jobagent.db.tables import JobLeadRow
 from jobagent.evaluate import JD_CHARS
 from jobagent.llm import LLMClient, LLMInvalidOutput, LLMModelNotFound, LLMUnavailable
@@ -364,44 +366,71 @@ def tailor_matched(
             "Step 3/3 tailor: off (daily_kit_cap=0); use the dashboard's Tailor button", flush=True
         )
         return 0
-    leads = session.scalars(
-        select(JobLeadRow)
+    matched = session.execute(
+        select(JobLeadRow.id, JobLeadRow.title, JobLeadRow.company)
         .where(JobLeadRow.status == MATCHED)
         .order_by(JobLeadRow.score.desc(), JobLeadRow.id)
-        .limit(settings.daily_kit_cap)
     ).all()
-    print(f"Step 3/3 tailor: {len(leads)} matched jobs (cap {settings.daily_kit_cap})", flush=True)
-    built = 0
-    for lead in leads:
+    cap = settings.daily_kit_cap
+    print(f"Step 3/3 tailor: {min(len(matched), cap)} matched jobs (cap {cap})", flush=True)
+    built = attempted = 0
+    for lead_id, title, company in matched:
+        if attempted == cap:
+            break
+        name = f"{title} at {company}"
+        session.commit()
+        claimed_at = datetime.now(UTC)
+        if not claim(session, lead_id, claimed_at, (MATCHED,)):
+            session.commit()
+            print(f"  skipped {name}: changed or being tailored since the step began", flush=True)
+            continue
+        attempted += 1
+        lead = session.get(JobLeadRow, lead_id, populate_existing=True)
+        session.expunge(lead)  # so that only release() can write what the build sets on it
         session.commit()  # no open transaction during the LLM call
+        status, reason, kit, note = MATCHED, None, None, None
         try:
             tailor_lead(lead, profile, resume, llm, settings.output_dir)
         except LLMUnavailable as exc:
+            _finish(session, lead_id, claimed_at, MATCHED)
             print(f"  Gemini unavailable ({exc}): stopping. Rerun later to continue.", flush=True)
             break
         except (errors.APIError, LLMModelNotFound):  # bad key, request or config: stop the run
+            _finish(session, lead_id, claimed_at, MATCHED)
             raise
         except LLMInvalidOutput as exc:
-            lead.status = ERROR
-            lead.reason = f"{lead.reason or ''} | tailoring failed: {exc}".strip(" |")
-            session.commit()
-            print(f"  error {lead.title} at {lead.company}: {exc}", flush=True)
-            continue
+            status, reason = ERROR, f"tailoring failed: {exc}"
+            note = f"error {name}: {exc}"
         except TailorRejected as exc:
-            lead.status = TAILOR_FAILED
-            lead.reason = f"{lead.reason or ''} | tailoring rejected: {exc}".strip(" |")
-            session.commit()
-            print(f"  tailor_failed {lead.title} at {lead.company}: {exc}", flush=True)
-            continue
+            status, reason = TAILOR_FAILED, f"tailoring rejected: {exc}"
+            note = f"tailor_failed {name}: {exc}"
         except Exception as exc:  # noqa: BLE001 - one bad job must not stop the run
-            session.rollback()
-            lead.status = ERROR
-            lead.reason = f"{lead.reason or ''} | tailoring failed: {exc!r}".strip(" |")
-            session.commit()
-            print(f"  error {lead.title} at {lead.company}: {exc!r}", flush=True)
+            status, reason = ERROR, f"tailoring failed: {exc!r}"
+            note = f"error {name}: {exc!r}"
+        except BaseException:  # interrupted: the next run must still find the job
+            _finish(session, lead_id, claimed_at, MATCHED)
+            raise
+        else:
+            status, kit = KIT_READY, (lead.resume_path, lead.cover_letter_path)
+            note = f"kit_ready {name}"
+        if not _finish(session, lead_id, claimed_at, status, reason=reason, kit=kit):
+            print(f"  skipped {name}: its claim was taken over, result discarded", flush=True)
             continue
-        lead.status = KIT_READY
-        session.commit()
-        built += 1
-        print(f"  kit_ready {lead.title} at {lead.company}", flush=True)
+        built += status == KIT_READY
+        print(f"  {note}", flush=True)
     return built
+
+
+def _finish(
+    session: Session,
+    lead_id: int,
+    claimed_at: datetime,
+    status: str,
+    *,
+    reason: str | None = None,
+    kit: tuple[str | None, str | None] | None = None,
+) -> bool:
+    """Release `daily`'s claim in a transaction of its own."""
+    released = release(session, lead_id, claimed_at, status, reason=reason, kit=kit)
+    session.commit()
+    return released

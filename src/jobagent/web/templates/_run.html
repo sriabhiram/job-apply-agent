@@ -7,6 +7,6 @@
   {% else %}
     <span>Reads job-alert emails and scores new jobs.</span>
   {% endif %}
-  {% if message %}<span class="flash">{{ message }}</span>{% endif %}
+  {% if message %}<span class="{{ 'error' if error else 'flash' }}">{{ message }}</span>{% endif %}
   {% if run.lines %}<pre>{{ run.lines | join("\n") }}</pre>{% endif %}
 </section>

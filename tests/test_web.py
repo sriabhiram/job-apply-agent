@@ -1,6 +1,7 @@
 import sys
 import time
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -298,14 +299,15 @@ def test_tailor_buttons_follow_the_status(engine, settings, client):
     assert 'hx-post="/jobs/1/tailor"' in page and ">Tailor<" in page
     assert 'hx-post="/jobs/2/tailor"' in page and ">Try again<" in page
     assert 'hx-post="/jobs/3/tailor"' not in page
-    assert 'hx-post="/jobs/4/tailor"' not in page and "Tailoring…" in page
+    assert 'hx-post="/jobs/4/tailor"' in page and "Tailoring…" in page
+    assert page.count(">Try again<") == 2
 
 
 def test_run_now_starts_a_run_and_reports_progress(make_client, tmp_path):
     runner = LocalRunner(tmp_path / "runs", FAST_RUN)
     client = make_client(runner=runner)
     assert 'hx-post="/run"' in client.get("/").text
-    assert "started" in client.post("/run", headers=HX).text
+    assert '<span class="flash">started</span>' in client.post("/run", headers=HX).text
     deadline = time.time() + 10
     while runner.status().running:
         assert time.time() < deadline
@@ -324,3 +326,42 @@ def test_run_now_is_refused_while_a_run_is_going(make_client, tmp_path):
     finally:
         runner._process.terminate()
         runner._process.wait()
+
+
+def test_a_stale_tailoring_job_can_be_tailored_again_from_the_row(engine, tailoring_client):
+    stale = datetime.now(UTC) - timedelta(minutes=11)
+    _add(engine, 1, status="tailoring", tailor_started_at=stale)
+    assert 'hx-post="/jobs/1/tailor"' in tailoring_client.get("/").text
+    assert "kit ready" in tailoring_client.post("/jobs/1/tailor", headers=HX).text
+    assert _get(engine, 1).status == "kit_ready"
+
+
+def test_tailor_on_an_unknown_job_is_404(tailoring_client):
+    assert tailoring_client.post("/jobs/99/tailor", headers=HX).status_code == 404
+
+
+def _run_to_the_end(make_client, tmp_path, script):
+    runner = LocalRunner(tmp_path / "runs", [sys.executable, "-c", script])
+    client = make_client(runner=runner)
+    client.post("/run", headers=HX)
+    runner._process.wait(timeout=10)
+    return client.get("/run").text
+
+
+def test_a_failed_run_shows_its_exit_code(make_client, tmp_path):
+    panel = _run_to_the_end(make_client, tmp_path, "raise SystemExit(3)")
+    assert "failed (exit 3)" in panel
+
+
+def test_run_output_is_escaped(make_client, tmp_path):
+    panel = _run_to_the_end(make_client, tmp_path, "print('<b>boom</b>')")
+    assert "&lt;b&gt;boom&lt;/b&gt;" in panel and "<b>boom" not in panel
+
+
+def test_a_run_that_cannot_start_is_reported_in_the_panel(make_client, tmp_path):
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("")
+    client = make_client(runner=LocalRunner(blocker / "runs", FAST_RUN))
+    response = client.post("/run", headers=HX)
+    assert response.status_code == 200 and 'id="run"' in response.text
+    assert 'class="error"' in response.text and "could not start the run" in response.text

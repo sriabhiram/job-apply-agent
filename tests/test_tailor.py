@@ -1,8 +1,9 @@
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from google.genai import errors
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -932,3 +933,92 @@ def test_a_daily_kit_cap_of_zero_builds_no_kits(session, make_settings, capsys):
     assert llm.calls == []
     assert session.query(JobLeadRow).one().status == "matched"
     assert "Tailor button" in capsys.readouterr().out
+
+
+# ------------------------------------------------------- claims shared with the dashboard
+
+
+def _elsewhere(session, external_id, **values):
+    """A change made by another process (the dashboard) on its own connection."""
+    with Session(session.get_bind()) as other:
+        other.execute(
+            update(JobLeadRow).where(JobLeadRow.external_job_id == external_id).values(**values)
+        )
+        other.commit()
+
+
+def _rows(session):
+    session.expire_all()
+    return {r.external_job_id: r for r in session.query(JobLeadRow)}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"status": "dismissed"}, {"status": "tailoring", "tailor_started_at": datetime.now(UTC)}],
+)
+def test_tailor_matched_skips_a_job_changed_since_selection(session, make_settings, capsys, change):
+    for n, score in [(1, 90), (2, 80), (3, 70)]:
+        _matched(session, n, score)
+
+    def handler(prompt, schema):
+        if len(llm.calls) == 1:
+            _elsewhere(session, "2", **change)
+        return good()
+
+    llm = FakeLLM(handler)
+    settings = make_settings(daily_kit_cap=2)
+    assert tailor_matched(session, PROFILE, BASE, llm, settings) == 2
+    rows = _rows(session)
+    # The skipped job does not use up the cap, so the third one is built.
+    assert [rows[n].status for n in "123"] == ["kit_ready", change["status"], "kit_ready"]
+    assert rows["2"].resume_path is None and rows["2"].reason == "fits"
+    assert len(llm.calls) == 2
+    assert "skipped" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("outcome", ["built", "rejected", "unavailable"])
+def test_tailor_matched_does_not_overwrite_a_claim_taken_over(
+    session, make_settings, capsys, outcome
+):
+    _matched(session, 1, 90)
+    newer = datetime.now(UTC) + timedelta(minutes=11)
+
+    def handler(prompt, schema):
+        _elsewhere(session, "1", tailor_started_at=newer, reason="newer claim")
+        if outcome == "unavailable":
+            raise LLMUnavailable("busy")
+        return good(skills=["Kubernetes"]) if outcome == "rejected" else good()
+
+    assert tailor_matched(session, PROFILE, BASE, FakeLLM(handler), make_settings()) == 0
+    lead = _rows(session)["1"]
+    assert lead.status == "tailoring" and lead.reason == "newer claim"
+    assert lead.tailor_started_at == newer.replace(tzinfo=None)
+    assert lead.resume_path is None and lead.cover_letter_path is None
+
+
+def test_tailor_matched_holds_a_claim_while_building_and_clears_it(session, make_settings):
+    _matched(session, 1, 90)
+    during = []
+
+    def handler(prompt, schema):
+        with Session(session.get_bind()) as other:
+            lead = other.query(JobLeadRow).one()
+            during.append((lead.status, lead.tailor_started_at is not None))
+        return good()
+
+    tailor_matched(session, PROFILE, BASE, FakeLLM(handler), make_settings())
+    lead = _rows(session)["1"]
+    assert during == [("tailoring", True)]
+    assert lead.status == "kit_ready" and lead.tailor_started_at is None
+
+
+def test_an_interrupted_daily_build_releases_its_claim(session, make_settings):
+    _matched(session, 1, 90)
+
+    def interrupted(prompt, schema):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        tailor_matched(session, PROFILE, BASE, FakeLLM(interrupted), make_settings())
+    lead = _rows(session)["1"]
+    assert lead.status == "matched" and lead.tailor_started_at is None

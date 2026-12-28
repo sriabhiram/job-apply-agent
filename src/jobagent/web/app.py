@@ -173,8 +173,9 @@ def create_app(dash: Dashboard) -> FastAPI:
     def dismissed(request: Request, lead_id: int):
         return act(request, lead_id, lambda s: dismiss(s, lead_id, dash.settings), "dismissed")
 
-    def run_panel(request: Request, run: RunStatus, message: str = ""):
-        return TEMPLATES.TemplateResponse(request, "_run.html", {"run": run, "message": message})
+    def run_panel(request: Request, run: RunStatus, message: str = "", error: bool = False):
+        context = {"run": run, "message": message, "error": error}
+        return TEMPLATES.TemplateResponse(request, "_run.html", context)
 
     @app.post("/jobs/{lead_id}/tailor", response_class=HTMLResponse)
     def tailor(request: Request, lead_id: int):
@@ -193,5 +194,8 @@ def create_app(dash: Dashboard) -> FastAPI:
             return run_panel(request, dash.runner.start(), "started")
         except RunRefused as exc:
             return run_panel(request, dash.runner.status(), str(exc))
+        except OSError as exc:  # e.g. the log folder cannot be written
+            message = f"could not start the run: {exc}"
+            return run_panel(request, dash.runner.status(), message, error=True)
 
     return app

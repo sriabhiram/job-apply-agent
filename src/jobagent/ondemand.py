@@ -4,11 +4,12 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from sqlalchemy import Engine, and_, exists, func, or_, select, update
+from sqlalchemy import Engine, exists, func, select
 from sqlalchemy.orm import Session, aliased
 
+from jobagent.claims import STALE_AFTER, claim, release
 from jobagent.db.session import session_scope
 from jobagent.db.tables import JobLeadRow, LlmCallRow
 from jobagent.llm import LLMClient, LLMInvalidOutput, LLMUnavailable
@@ -18,7 +19,6 @@ from jobagent.status import KIT_READY, MATCHED, TAILOR_FAILED, TAILORING
 from jobagent.tailor import TailorRejected, tailor_lead
 
 WEB_STEP_PREFIX = "web_"
-STALE_AFTER = timedelta(minutes=10)
 TAILORABLE = (MATCHED, TAILOR_FAILED)
 # NOT EXISTS alone is not exclusive between concurrent transactions under Postgres READ
 # COMMITTED. The dashboard is one process, so a process lock around the claim is enough.
@@ -75,7 +75,6 @@ def tailor_one(
     """
     # SQLite drops the offset, so the claim timestamp must always be written in UTC.
     now = (now or datetime.now(UTC)).astimezone(UTC)
-    stale = now - STALE_AFTER
     with _claim_lock, session_scope(engine) as session:
         lead = session.get(JobLeadRow, lead_id)
         if lead is None:
@@ -95,28 +94,9 @@ def tailor_one(
         other_busy = exists().where(
             other.id != lead_id,
             other.status == TAILORING,
-            other.tailor_started_at > stale,
+            other.tailor_started_at > now - STALE_AFTER,
         )
-        claimed = session.execute(
-            update(JobLeadRow)
-            .where(
-                JobLeadRow.id == lead_id,
-                or_(
-                    JobLeadRow.status.in_(TAILORABLE),
-                    and_(
-                        JobLeadRow.status == TAILORING,
-                        or_(
-                            JobLeadRow.tailor_started_at.is_(None),
-                            JobLeadRow.tailor_started_at < stale,
-                        ),
-                    ),
-                ),
-                ~other_busy,
-            )
-            .values(status=TAILORING, tailor_started_at=now)
-            # SQLite returns naive datetimes, which the ORM cannot compare in Python.
-            .execution_options(synchronize_session=False)
-        ).rowcount
+        claimed = claim(session, lead_id, now, TAILORABLE, ~other_busy)
         if not claimed:
             if session.scalar(select(other_busy)):
                 return TailorOutcome(False, "another job is being tailored; try again shortly")
@@ -137,38 +117,10 @@ def tailor_one(
     else:
         status, kit = KIT_READY, (lead.resume_path, lead.cover_letter_path)
         outcome = TailorOutcome(True, "kit ready")
-    if not _release(engine, lead_id, now, status, reason=reason, kit=kit):
+    with session_scope(engine) as session:
+        released = release(session, lead_id, now, status, reason=reason, kit=kit)
+    if not released:
         return TailorOutcome(
             False, f"#{lead_id}: a newer Tailor request took over; this result was discarded"
         )
     return outcome
-
-
-def _release(
-    engine: Engine,
-    lead_id: int,
-    claimed_at: datetime,
-    status: str,
-    *,
-    reason: str | None = None,
-    kit: tuple[str | None, str | None] | None = None,
-) -> bool:
-    """Record the result if the claim made at `claimed_at` still holds. False if it does not."""
-    with session_scope(engine) as session:
-        released = session.execute(
-            update(JobLeadRow)
-            .where(
-                JobLeadRow.id == lead_id,
-                JobLeadRow.status == TAILORING,
-                JobLeadRow.tailor_started_at == claimed_at,
-            )
-            .values(status=status, tailor_started_at=None)
-        ).rowcount
-        if not released:
-            return False
-        lead = session.get(JobLeadRow, lead_id)
-        if reason:
-            lead.reason = f"{lead.reason or ''} | {reason}".strip(" |")
-        if kit:
-            lead.resume_path, lead.cover_letter_path = kit
-    return True
