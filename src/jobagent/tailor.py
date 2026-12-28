@@ -1,6 +1,8 @@
 """Tailor the base resume and write a cover letter for one job, without inventing anything."""
 
+import plistlib
 import re
+import unicodedata
 from pathlib import Path
 
 from google.genai import errors
@@ -11,7 +13,7 @@ from sqlalchemy.orm import Session
 from jobagent.db.tables import JobLeadRow
 from jobagent.evaluate import JD_CHARS
 from jobagent.llm import LLMClient, LLMInvalidOutput, LLMModelNotFound, LLMUnavailable
-from jobagent.profile import write_docx
+from jobagent.profile import ResumeTemplate, docx_text, write_docx
 from jobagent.settings import Settings
 from jobagent.status import ERROR, KIT_READY, MATCHED, TAILOR_FAILED
 from jobagent.textutil import drop_thousands, mentions, normalize
@@ -46,6 +48,21 @@ _COMMON_WORDS = FUNCTION_WORDS | SALUTATION_WORDS | STRUCTURAL_WORDS | ACTION_WO
 
 class Tailored(BaseModel):
     resume_markdown: str = Field(description="Tailored resume. '# Name', '## Section', '- bullet'")
+    cover_letter: str = Field(description="Plain-text cover letter, three short paragraphs")
+    employers: list[str] = Field(description="Every employer named in the tailored resume")
+    job_titles: list[str] = Field(description="Every job title named in the tailored resume")
+    skills: list[str] = Field(description="Every skill or technology named in the tailored resume")
+
+
+class ParagraphEdit(BaseModel):
+    index: int = Field(description="Number of the paragraph, from the [number] in the resume")
+    text: str = Field(description="New wording of that paragraph's text, plain text, no bullet")
+
+
+class TailoredEdits(BaseModel):
+    """What the model returns when the base resume is a .docx whose layout must be kept."""
+
+    edits: list[ParagraphEdit] = Field(description="Paragraphs reworded for this job")
     cover_letter: str = Field(description="Plain-text cover letter, three short paragraphs")
     employers: list[str] = Field(description="Every employer named in the tailored resume")
     job_titles: list[str] = Field(description="Every job title named in the tailored resume")
@@ -168,6 +185,25 @@ def _role(title: str) -> str:
     return re.sub(brackets, "", head).strip()
 
 
+def _slug(text: str, limit: int) -> str:
+    """Letters and digits of `text`, joined by hyphens, for use in a folder name."""
+    ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    words = re.findall(r"[A-Za-z0-9]+", ascii_text)
+    return "-".join(words)[:limit].strip("-")
+
+
+def kit_folder_name(lead: JobLeadRow) -> str:
+    """ "Acme_Senior-Python-Developer_249": company and role to browse by, then the job's id."""
+    parts = [_slug(lead.company or "", 40), _slug(_role(lead.title or ""), 60), str(lead.id)]
+    return "_".join(part for part in parts if part)
+
+
+def _write_apply_links(url: str, folder: Path) -> None:
+    """Shortcuts to the posting that open in a browser: .url (Windows, Linux) and .webloc (Mac)."""
+    (folder / "apply_link.url").write_text(f"[InternetShortcut]\nURL={url}\n")
+    (folder / "apply_link.webloc").write_bytes(plistlib.dumps({"URL": url}))
+
+
 def _without_legal_suffix(company: str) -> str:
     words = normalize(company).split()
     while len(words) > 1 and words[-1] in LEGAL_SUFFIXES:
@@ -199,58 +235,121 @@ def _letter_extras(lead: JobLeadRow) -> str:
     return "\n".join(extras)
 
 
+_FACT_RULES = (
+    "Do not mention any skill, technology, employer, certification, degree or number that is "
+    "not in the base resume (the company and role you are applying to are the exception).\n"
+    "The lists employers, job_titles and skills must include everything you used in both "
+    "documents, not counting the company and role you are applying to.\n\n"
+)
+
+
+def _cover_letter_rules(lead: JobLeadRow, profile: dict) -> str:
+    return (
+        "Address the cover letter to the hiring team at the company and sign it with "
+        f"the candidate's name ({profile.get('name')}). The cover letter must name the company "
+        f"({lead.company}) and the role ({_role(lead.title or '')}). Mention this company and "
+        "role ONLY in the cover letter, never as experience in the resume.\n"
+    )
+
+
+def _job_block(lead: JobLeadRow) -> str:
+    return (
+        f"JOB: {lead.title} at {lead.company} ({lead.location})\n\n"
+        f"JOB DESCRIPTION:\n{(lead.jd_text or '')[:JD_CHARS]}"
+    )
+
+
 def build_prompt(lead: JobLeadRow, profile: dict, resume: str) -> str:
     return (
         "Tailor this candidate's resume and write a cover letter for the job below.\n"
         "STRICT RULES: use ONLY facts present in the base resume. Never invent or inflate "
         "skills, employers, titles, dates, degrees or numbers. You may reorder, emphasise and "
         "rephrase real content to match the job's keywords. Keep the resume to one or two "
-        "pages. Address the cover letter to the hiring team at the company and sign it with "
-        f"the candidate's name ({profile.get('name')}). The cover letter must name the company "
-        f"({lead.company}) and the role ({_role(lead.title or '')}). Mention this company and "
-        "role ONLY in the cover letter, never as experience in the resume.\n"
-        "Do not mention any skill, technology, employer, certification, degree or number that is "
-        "not in the base resume (the company and role you are applying to are the exception).\n"
-        "The lists employers, job_titles and skills must include everything you used in both "
-        "documents, not counting the company and role you are applying to.\n\n"
-        f"BASE RESUME:\n{resume}\n\n"
-        f"JOB: {lead.title} at {lead.company} ({lead.location})\n\n"
-        f"JOB DESCRIPTION:\n{(lead.jd_text or '')[:JD_CHARS]}"
+        f"pages. {_cover_letter_rules(lead, profile)}{_FACT_RULES}"
+        f"BASE RESUME:\n{resume}\n\n{_job_block(lead)}"
     )
+
+
+def build_edit_prompt(lead: JobLeadRow, profile: dict, template: ResumeTemplate) -> str:
+    """Like `build_prompt`, for a base resume whose layout is kept and whose text is reworded."""
+    return (
+        "Tailor this candidate's resume and write a cover letter for the job below.\n"
+        "STRICT RULES: use ONLY facts present in the base resume. Never invent or inflate "
+        "skills, employers, titles, dates, degrees or numbers. You may emphasise and rephrase "
+        "real content to match the job's keywords.\n"
+        "The base resume is shown as numbered paragraphs. Every paragraph is kept in the final "
+        "resume, in the same order and layout: nothing is removed, merged or shortened. Return "
+        "`edits` ONLY for paragraphs you want to reword so the job's keywords show (usually the "
+        "summary, the skills lines and some bullets). An edit is the complete new text of that "
+        "paragraph as plain text, without a bullet number or the bold label before the ‖ sign, "
+        "and it keeps the facts, numbers and level of detail of the original. Paragraphs marked "
+        "(fixed) cannot be edited. A paragraph left out of `edits` stays as it is.\n"
+        f"{_cover_letter_rules(lead, profile)}{_FACT_RULES}"
+        f"BASE RESUME:\n{template.outline()}\n\n{_job_block(lead)}"
+    )
+
+
+def _template(profile: dict) -> ResumeTemplate | None:
+    """The base resume as a template, when it is a .docx whose layout can be kept."""
+    path = Path(profile.get("resume_file") or "")
+    if path.suffix.lower() == ".docx" and path.is_file():
+        return ResumeTemplate(path)
+    return None
 
 
 def tailor_lead(lead: JobLeadRow, profile: dict, resume: str, llm: LLMClient, out_dir: str) -> None:
     """Write a verified resume and cover letter for one lead and record their paths.
 
-    Raises TailorRejected if a second attempt still contains claims missing from the resume.
+    A .docx base resume (`profile["resume_file"]`) is reworded in place, so the kit's resume
+    keeps its layout, styling and every section. Any other base resume is rewritten as
+    markdown. Raises TailorRejected if a second attempt still contains claims missing from
+    the resume.
     """
-    prompt = build_prompt(lead, profile, resume)
+    template = _template(profile)
+    prompt = (
+        build_edit_prompt(lead, profile, template)
+        if template
+        else build_prompt(lead, profile, resume)
+    )
+    schema = TailoredEdits if template else Tailored
     allowed = _letter_extras(lead)
 
-    def check(out: Tailored) -> list[str]:
+    def check(answer: Tailored | TailoredEdits) -> tuple[Tailored, list[str]]:
+        problems = []
+        if template:
+            edits = {edit.index: edit.text for edit in answer.edits}
+            doc, problems = template.render(edits)
+            out = Tailored(resume_markdown=docx_text(doc), **answer.model_dump(exclude={"edits"}))
+        else:
+            out = answer
         found = find_violations(out, resume, allowed, profile.get("name") or "")
-        return found + _missing_mentions(out.cover_letter, lead)
+        return out, problems + found + _missing_mentions(out.cover_letter, lead)
 
-    out = llm.ask(prompt, Tailored, step="tailor")
-    violations = check(out)
+    answer = llm.ask(prompt, schema, step="tailor")
+    out, violations = check(answer)
     if violations:
         retry = (
             f"{prompt}\n\nYOUR PREVIOUS ANSWER WAS REJECTED for these problems:\n- "
             + "\n- ".join(violations)
             + "\nRewrite it, fixing every problem and using only facts from the base resume."
         )
-        out = llm.ask(retry, Tailored, step="tailor_retry")
-        violations = check(out)
+        answer = llm.ask(retry, schema, step="tailor_retry")
+        out, violations = check(answer)
         if violations:
             raise TailorRejected(violations)
-    folder = Path(out_dir) / str(lead.id)
+    folder = Path(out_dir) / kit_folder_name(lead)
     resume_path, letter_path = folder / "resume.docx", folder / "cover_letter.docx"
+    link_paths = [folder / "apply_link.url", folder / "apply_link.webloc"]
     try:
-        write_docx(out.resume_markdown, resume_path)
+        if template:
+            template.save({edit.index: edit.text for edit in answer.edits}, resume_path)
+        else:
+            write_docx(out.resume_markdown, resume_path)
         write_docx(out.cover_letter, letter_path)
+        _write_apply_links(lead.url, folder)
     except BaseException:  # never leave half a kit on disk
-        resume_path.unlink(missing_ok=True)
-        letter_path.unlink(missing_ok=True)
+        for path in (resume_path, letter_path, *link_paths):
+            path.unlink(missing_ok=True)
         raise
     lead.resume_path = str(resume_path)
     lead.cover_letter_path = str(letter_path)

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from google.genai import errors
 from sqlalchemy import create_engine
@@ -567,6 +569,43 @@ def test_tailor_lead_writes_docx_and_trims_jd(tmp_path):
     assert "name the company (Acme) and the role (Senior Python Developer)" in prompt
 
 
+def test_kit_folder_is_named_after_company_and_role_and_links_to_the_posting(tmp_path):
+    import plistlib
+
+    lead = _lead(
+        1, company="Acme Technologies Pvt. Ltd.", title="Sr. Python Dev. (Payments) - Remote"
+    )
+    lead.id = 249
+    tailor_lead(
+        lead,
+        PROFILE,
+        BASE,
+        FakeLLM(
+            lambda p, s: good(cover_letter=letter("")).model_copy(
+                update={
+                    "cover_letter": "Dear team,\n\nI want the Sr. Python Dev. role at Acme Technologies."
+                }
+            )
+        ),
+        str(tmp_path),
+    )
+    folder = Path(lead.resume_path).parent
+    assert folder.name == "Acme-Technologies-Pvt-Ltd_Sr-Python-Dev_249"
+    assert (folder / "apply_link.url").read_text() == f"[InternetShortcut]\nURL={lead.url}\n"
+    assert plistlib.loads((folder / "apply_link.webloc").read_bytes()) == {"URL": lead.url}
+
+
+def test_kit_folder_name_survives_missing_company_and_odd_characters():
+    from jobagent.tailor import kit_folder_name
+
+    lead = _lead(1, company=None, title="Ingénieur Logiciel / C++")
+    lead.id = 7
+    assert kit_folder_name(lead) == "Ingenieur-Logiciel-C_7"
+    lead = _lead(1, company="***", title=None)
+    lead.id = 8
+    assert kit_folder_name(lead) == "8"
+
+
 def test_tailor_lead_retries_once_with_the_violations_listed(tmp_path):
     answers = iter([good(skills=["Kubernetes"]), good()])
     llm = FakeLLM(lambda p, s: next(answers))
@@ -586,7 +625,7 @@ def test_tailor_lead_rejects_after_a_second_failure(tmp_path):
         tailor_lead(lead, PROFILE, BASE, llm, str(tmp_path))
     assert "Google" in str(info.value)
     assert lead.resume_path is None  # nothing is written for a rejected kit
-    assert not (tmp_path / "1").exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -662,7 +701,7 @@ def test_failed_second_write_leaves_no_partial_kit(tmp_path, monkeypatch):
     lead.id = 1
     with pytest.raises(OSError):
         tailor_lead(lead, PROFILE, BASE, FakeLLM(lambda p, s: good()), str(tmp_path))
-    assert list((tmp_path / "1").iterdir()) == []
+    assert [list(folder.iterdir()) for folder in tmp_path.iterdir()] == [[]]
     assert lead.resume_path is None and lead.cover_letter_path is None
 
 
@@ -781,3 +820,106 @@ def test_no_transaction_is_open_during_the_llm_call(session, make_settings):
 
     tailor_matched(session, PROFILE, BASE, FakeLLM(handler), make_settings())
     assert seen == [False, False]
+
+
+# ------------------------------------------------------- .docx base resume kept as is
+
+
+@pytest.fixture
+def docx_base(tmp_path):
+    """A styled base resume: bold name, headings, a bold skills label and bullets."""
+    from docx import Document
+    from docx.shared import Pt
+
+    doc = Document()
+    doc.add_paragraph().add_run("Ada Lovelace").bold = True
+    doc.add_heading("SKILLS", level=1)
+    skills = doc.add_paragraph()
+    skills.add_run("Languages: ").bold = True
+    skills.add_run("Python, SQL").font.size = Pt(9)
+    doc.add_heading("EXPERIENCE", level=1)
+    doc.add_heading("Analytical Engines Ltd", level=2)
+    doc.add_paragraph(
+        "Built Python and PostgreSQL services. Cut latency by 40%.", style="List Bullet"
+    )
+    doc.add_paragraph("Led the 2019 - 2024 platform rewrite.", style="List Bullet")
+    doc.add_heading("KEY PROJECTS", level=1)
+    doc.add_paragraph("Query planner for PostgreSQL.", style="List Bullet")
+    doc.add_heading("EDUCATION", level=1)
+    doc.add_paragraph("B.Tech, Cambridge")
+    path = tmp_path / "base.docx"
+    doc.save(str(path))
+    return path
+
+
+def _edits(*pairs, **kw):
+    from jobagent.tailor import ParagraphEdit, TailoredEdits
+
+    base = dict(
+        edits=[ParagraphEdit(index=i, text=t) for i, t in pairs],
+        cover_letter="Dear team,\n\nI cut latency by 40%. I am applying for the "
+        "Senior Python Developer role at Acme.",
+        employers=["Analytical Engines Ltd"],
+        job_titles=[],
+        skills=["Python", "PostgreSQL"],
+    )
+    return TailoredEdits(**{**base, **kw})
+
+
+def test_docx_resume_keeps_layout_and_every_section(tmp_path, docx_base):
+    from docx import Document
+
+    profile = {**PROFILE, "resume_file": str(docx_base)}
+    llm = FakeLLM(
+        lambda p, s: _edits((2, "Python, PostgreSQL, SQL"), (5, "Cut latency by 40% with Python."))
+    )
+    lead = _lead(1)
+    lead.id = 1
+    tailor_lead(lead, profile, read_resume(str(docx_base)), llm, str(tmp_path / "out"))
+
+    assert llm.calls[0][0] == "tailor"
+    assert "[2] Languages: ‖ Python, SQL" in llm.calls[0][1]
+    assert (
+        "(fixed) Ada Lovelace" in llm.calls[0][1] and "(fixed) B.Tech, Cambridge" in llm.calls[0][1]
+    )
+    before, after = Document(str(docx_base)), Document(lead.resume_path)
+    assert [(p.style.name, [r.bold for r in p.runs]) for p in after.paragraphs] == [
+        (p.style.name, [r.bold for r in p.runs]) for p in before.paragraphs
+    ]
+    texts = [p.text for p in after.paragraphs]
+    assert texts[2] == "Languages: Python, PostgreSQL, SQL"
+    assert texts[5] == "Cut latency by 40% with Python."
+    assert [t for i, t in enumerate(texts) if i not in (2, 5)] == [
+        t for i, p in enumerate(before.paragraphs) if i not in (2, 5) for t in [p.text]
+    ]
+    assert after.paragraphs[2].runs[1].font.size == before.paragraphs[2].runs[1].font.size
+
+
+def test_docx_edits_with_new_claims_are_rejected(tmp_path, docx_base):
+    profile = {**PROFILE, "resume_file": str(docx_base)}
+    llm = FakeLLM(lambda p, s: _edits((2, "Python, Kubernetes")))
+    lead = _lead(1)
+    lead.id = 1
+    with pytest.raises(TailorRejected) as info:
+        tailor_lead(lead, profile, read_resume(str(docx_base)), llm, str(tmp_path / "out"))
+    assert info.value.violations == ["term not in base resume: Kubernetes"]
+    assert lead.resume_path is None
+
+
+@pytest.mark.parametrize(
+    "edit,problem",
+    [
+        ((1, "Hacked"), "paragraph 1 cannot be edited"),  # heading
+        ((0, "Hacked"), "paragraph 0 cannot be edited"),  # contact block
+        ((9, "Hacked"), "paragraph 9 cannot be edited"),  # education
+        ((5, "  "), "paragraph 5 was emptied; keep every paragraph"),
+    ],
+)
+def test_docx_edits_outside_the_body_are_sent_back(tmp_path, docx_base, edit, problem):
+    profile = {**PROFILE, "resume_file": str(docx_base)}
+    answers = iter([_edits(edit), _edits()])
+    llm = FakeLLM(lambda p, s: next(answers))
+    lead = _lead(1)
+    lead.id = 1
+    tailor_lead(lead, profile, read_resume(str(docx_base)), llm, str(tmp_path / "out"))
+    assert problem in llm.calls[1][1]

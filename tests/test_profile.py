@@ -1,3 +1,5 @@
+from docx import Document
+
 from jobagent.profile import read_resume, write_docx
 
 
@@ -20,3 +22,10 @@ def test_write_docx_creates_parent_dirs(tmp_path):
     target = tmp_path / "a" / "b" / "x.docx"
     write_docx("# Title\ntext", target)
     assert target.exists()
+
+
+def test_write_docx_renders_every_heading_level(tmp_path):
+    target = tmp_path / "h.docx"
+    write_docx("# A\n## B\n### C\n#### D\ntext", target)
+    styles = [p.style.name for p in Document(str(target)).paragraphs]
+    assert styles == ["Heading 1", "Heading 2", "Heading 3", "Heading 4", "Normal"]

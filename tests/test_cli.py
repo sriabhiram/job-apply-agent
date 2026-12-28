@@ -34,6 +34,7 @@ def offline_daily(monkeypatch, make_settings):
     monkeypatch.setattr(cli, "load_profile", lambda _settings: {"resume_file": "resume.md"})
     monkeypatch.setattr(cli, "read_resume", lambda _path: "resume")
     monkeypatch.setattr(cli, "evaluate_new", lambda *args: 2)
+    monkeypatch.setattr(cli, "_cleanup", lambda *args: [])
     # raising=False: these names are what `daily` is expected to import.
     monkeypatch.setattr(cli, "tailor_matched", lambda *args: 1, raising=False)
 
@@ -52,6 +53,14 @@ def test_daily_scores_then_tailors_and_logs_llm_calls(offline_daily, monkeypatch
     out = capsys.readouterr().out
     assert "2 newly matched, 1 kits built" in out
     assert "apply" not in out
+
+
+def test_daily_ends_with_the_cleanup_of_stale_kits(offline_daily, monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli, "_cleanup", lambda *args: ["#7 Engineer at Acme: expired, kit deleted"]
+    )
+    assert main(["daily"]) == 0
+    assert "#7 Engineer at Acme: expired" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("step", ["evaluate_new", "tailor_matched"])

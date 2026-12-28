@@ -10,6 +10,7 @@ from jobagent.auth import NeonAuth
 from jobagent.db.session import make_engine, session_scope
 from jobagent.db.tables import JobLeadRow
 from jobagent.evaluate import evaluate_new
+from jobagent.housekeeping import archive_applied, expire_stale
 from jobagent.ingest.gmail import authorize, build_client
 from jobagent.ingest.service import run_ingest
 from jobagent.jd.linkedin_guest import LinkedInGuestClient
@@ -82,11 +83,36 @@ def _cmd_daily() -> int:
     except LLMModelNotFound as exc:
         print(f"Gemini error: {exc}", file=sys.stderr)
         return 1
+    _print_all(_cleanup(engine, settings))
     print(
         f"Done: {matched} newly matched, {kits} kits built. Gemini calls this run: {llm.calls}. "
         "See them with: uv run jobagent status"
     )
     return code
+
+
+def _print_all(lines: list[str]) -> None:
+    for line in lines:
+        print(f"  {line}", flush=True)
+
+
+def _cleanup(engine, settings) -> list[str]:
+    with session_scope(engine) as session:
+        return expire_stale(session, settings)
+
+
+def _cmd_cleanup() -> int:
+    settings = get_settings()
+    _print_all(_cleanup(make_engine(settings.database_url), settings) or ["nothing to clean up"])
+    return 0
+
+
+def _cmd_applied(ids: list[int]) -> int:
+    settings = get_settings()
+    with session_scope(make_engine(settings.database_url)) as session:
+        messages = archive_applied(session, ids, settings)
+    _print_all(messages)
+    return 0
 
 
 def _cmd_status() -> int:
@@ -102,7 +128,7 @@ def _cmd_status() -> int:
             .order_by(JobLeadRow.score.desc())
         )
         for lead in ready:
-            print(f"  [{lead.score}] {lead.title} at {lead.company}: {lead.reason}")
+            print(f"  #{lead.id} [{lead.score}] {lead.title} at {lead.company}: {lead.reason}")
             print(f"       url: {lead.url}")
             print(f"       files: {lead.resume_path}")
         for status in (TAILOR_FAILED, ERROR):
@@ -114,7 +140,7 @@ def _cmd_status() -> int:
             if failed:
                 print(f"{status} (no kit built):")
             for lead in failed:
-                print(f"  {lead.title} at {lead.company}: {lead.reason}")
+                print(f"  #{lead.id} {lead.title} at {lead.company}: {lead.reason}")
                 print(f"       url: {lead.url}")
     return 0
 
@@ -193,13 +219,21 @@ def main(argv: list[str] | None = None) -> int:
         help="ingest alert emails, score new jobs and build tailored resumes and cover letters",
     )
     sub.add_parser("status", help="show counts per status and the jobs ready to apply to")
+    applied = sub.add_parser(
+        "applied", help="mark jobs as applied (ids from `status`) and archive their kits"
+    )
+    applied.add_argument("ids", nargs="+", type=int, metavar="id")
+    sub.add_parser("cleanup", help="delete kits older than kit_max_age_days and expire their jobs")
     sub.add_parser("check-services", help="test Neon Postgres, Auth and Object Storage end to end")
     args = parser.parse_args(argv)
+    if args.command == "applied":
+        return _cmd_applied(args.ids)
     commands = {
         "ingest": _cmd_ingest,
         "gmail-auth": _cmd_gmail_auth,
         "daily": _cmd_daily,
         "status": _cmd_status,
+        "cleanup": _cmd_cleanup,
         "check-services": _cmd_check_services,
     }
     return commands[args.command]()

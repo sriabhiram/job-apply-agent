@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     llm_budget_per_run: int = Field(default=60, ge=1)
     # Max tailored resume/cover-letter kits built per daily run.
     daily_kit_cap: int = Field(default=10, ge=1)
+    # Kits not acted on for this many days are deleted and their jobs marked expired.
+    kit_max_age_days: int = Field(default=14, ge=1)
 
     # Candidate profile + preferences (YAML) and where tailored files are written.
     profile_file: str = "profile.yaml"

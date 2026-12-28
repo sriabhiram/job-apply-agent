@@ -45,8 +45,10 @@ The MVP is deliberately small: run `uv run jobagent daily`, open the files liste
 
 | Command | What it does |
 |---|---|
-| `uv run jobagent daily` | Reads alert emails, stores new jobs and fetches LinkedIn JDs. Drops obvious misses with a free code filter (titles, locations, avoid list, your skills), then scores the rest with Gemini **10 jobs per call**. Then builds a tailored resume and cover letter for the best matches. Schedule this once a day. |
-| `uv run jobagent status` | Counts per status, plus each `kit_ready` job with its score, reason, job URL and resume path (the cover letter is in the same folder), and each `tailor_failed` or `error` job with its URL and reason. |
+| `uv run jobagent daily` | Reads alert emails, stores new jobs and fetches LinkedIn JDs. Drops obvious misses with a free code filter (titles, locations, avoid list, your skills), then scores the rest with Gemini **10 jobs per call**. Then builds a tailored resume and cover letter for the best matches. Finally deletes stale kits (see `cleanup`). Schedule this once a day. |
+| `uv run jobagent status` | Counts per status, plus each `kit_ready` job with its id, score, reason, job URL and resume path (the cover letter is in the same folder), and each `tailor_failed` or `error` job with its URL and reason. |
+| `uv run jobagent applied <id> [<id> ...]` | Run this after you apply (ids from `status`). Marks the job `applied`, zips its kit folder to `output/archive/<folder>.zip` (kept for good) and deletes the folder. |
+| `uv run jobagent cleanup` | Deletes kit folders whose `resume.docx` is older than `JOBAGENT_KIT_MAX_AGE_DAYS` and marks those jobs `expired`. `daily` runs it for you. Applied jobs and `output/archive/` are never touched. |
 
 Job states: `new` -> `matched` or `skipped`, then `matched` -> `kit_ready` or `tailor_failed` (the fact check rejected the documents). A job that hits an unexpected error, or gets only invalid model output, while tailoring is marked `error`. A job already seen (unique `dedupe_key`) is never added again.
 
@@ -89,6 +91,7 @@ Reading emails uses no LLM. Gemini is only used to score jobs and tailor documen
 | `JOBAGENT_LLM_BACKOFF_SECONDS` | `5,15,30` | Waits between retries of the same model after a 429 or 5xx error or a timeout. |
 | `JOBAGENT_LLM_BUDGET_PER_RUN` | `60` | Hard cap on Gemini attempts per run. Every attempt counts. |
 | `JOBAGENT_DAILY_KIT_CAP` | `10` | Most resume and cover letter kits built per `daily` run. |
+| `JOBAGENT_KIT_MAX_AGE_DAYS` | `14` | Days a kit folder is kept before `cleanup` deletes it and expires the job. |
 
 - Calls are also paced (`JOBAGENT_GEMINI_MIN_INTERVAL_SECONDS`, default 5s).
 - `daily` prints how many Gemini calls it made. With `skills` set in `profile.yaml`, scoring is a handful of calls; each kit adds one or two.
@@ -98,5 +101,5 @@ Reading emails uses no LLM. Gemini is only used to score jobs and tailor documen
 
 ### MVP limits
 
-- Tailored documents are plain DOCX files rendered from markdown, so your original resume formatting is not kept. Read them in `output/<id>/` before you send them.
+- A `.docx` base resume is reworded in place, so its layout, styling and every section are kept; only the wording of the summary, skills lines and bullets changes. A `.txt` or `.md` base resume is rewritten as plain DOCX. Each kit is a folder `output/<company>_<role>_<id>/` with `resume.docx`, `cover_letter.docx` and `apply_link.url` / `apply_link.webloc` (a shortcut to the job posting). Read the documents before you send them.
 - Only LinkedIn job descriptions are fetched. Indeed, Naukri and company alerts are stored but not scored yet.
