@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Apply Agent</title>
+<script src="https://unpkg.com/htmx.org@2.0.4" crossorigin="anonymous"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #222; }
+  nav a { margin-right: 1rem; text-decoration: none; }
+  nav a.active { font-weight: 700; border-bottom: 2px solid #2463eb; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+  td, th { border-bottom: 1px solid #ddd; padding: .5rem; vertical-align: top; text-align: left; }
+  .skill { display: inline-block; background: #eef2ff; border-radius: 4px; padding: 0 .35rem; margin: .1rem; font-size: .85em; }
+  .flash { color: #155724; }
+  .error { color: #b00020; }
+  .htmx-indicator { display: none; }
+  .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline; }
+  form { display: inline; }
+  pre { background: #f6f8fa; padding: .5rem; max-height: 15rem; overflow: auto; }
+</style>
+</head>
+<body>
+{% block content %}{% endblock %}
+</body>
+</html>

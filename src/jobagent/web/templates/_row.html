@@ -1,0 +1,35 @@
+<tr id="job-{{ lead.id }}">
+  <td>{{ lead.score if lead.score is not none else "" }}</td>
+  <td>
+    <strong>{{ lead.title or "" }}</strong><br>
+    {{ lead.company or "" }}{% if lead.location %} · {{ lead.location }}{% endif %}<br>
+    <small>#{{ lead.id }} · {{ lead.status }}</small>
+    {% if lead.url | web_url %}<br><a href="{{ lead.url }}" target="_blank" rel="noopener noreferrer">Open job</a>{% endif %}
+  </td>
+  <td>
+    {{ lead.reason or "" }}<br>
+    {% for skill in lead.matched_skills or [] %}<span class="skill">{{ skill }}</span>{% endfor %}
+  </td>
+  <td>
+    {% if lead.resume_path %}
+      <a href="/jobs/{{ lead.id }}/files/resume">Resume</a> ·
+      <a href="/jobs/{{ lead.id }}/files/cover_letter">Cover letter</a>
+    {% endif %}
+  </td>
+  <td>
+    {% if message %}<div class="{{ 'error' if error else 'flash' }}">{{ message }}</div>{% endif %}
+    {% if lead.status in READY_ACTIONS or lead.status == LATER %}
+      <form hx-post="/jobs/{{ lead.id }}/applied" hx-target="#job-{{ lead.id }}" hx-swap="outerHTML">
+        <input name="note" placeholder="note (optional)" size="14">
+        <button>Applied</button>
+      </form>
+      {% if lead.status == LATER %}
+        <button hx-post="/jobs/{{ lead.id }}/ready" hx-target="#job-{{ lead.id }}" hx-swap="outerHTML">Back to Ready</button>
+      {% else %}
+        <button hx-post="/jobs/{{ lead.id }}/later" hx-target="#job-{{ lead.id }}" hx-swap="outerHTML">Later</button>
+      {% endif %}
+      <button hx-post="/jobs/{{ lead.id }}/dismiss" hx-target="#job-{{ lead.id }}" hx-swap="outerHTML"
+              hx-confirm="Dismiss this job and delete its kit?">Dismiss</button>
+    {% endif %}
+  </td>
+</tr>

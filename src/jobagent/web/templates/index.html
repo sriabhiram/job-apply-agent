@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Job Apply Agent</h1>
+<nav>
+{% for key, label, count in tabs %}
+  <a href="/?tab={{ key }}" class="{{ 'active' if key == tab else '' }}">{{ label }} ({{ count }})</a>
+{% endfor %}
+</nav>
+<table>
+  <thead><tr><th>Score</th><th>Job</th><th>Why it matches</th><th>Kit</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for lead in leads %}{% include "_row.html" %}{% else %}
+    <tr><td colspan="5">No jobs here.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

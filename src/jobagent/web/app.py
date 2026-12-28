@@ -1,0 +1,147 @@
+"""The dashboard: job lists, kit downloads and status buttons. Started by `jobagent web`."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session
+
+from jobagent.actions import ActionRefused, back_to_ready, dismiss, mark_later
+from jobagent.db.session import session_scope
+from jobagent.db.tables import JobLeadRow
+from jobagent.housekeeping import archive_applied, kit_folder
+from jobagent.llm import LLMClient
+from jobagent.settings import Settings
+from jobagent.status import (
+    APPLIED,
+    DISMISSED,
+    KIT_READY,
+    LATER,
+    MATCHED,
+    NOTIFIED,
+    TAILOR_FAILED,
+    TAILORING,
+)
+from jobagent.web.runner import LocalRunner
+
+TABS = {
+    "ready": ("Ready", (MATCHED, TAILORING, TAILOR_FAILED, KIT_READY, NOTIFIED)),
+    "later": ("Later", (LATER,)),
+    "applied": ("Applied", (APPLIED,)),
+    "dismissed": ("Dismissed", (DISMISSED,)),
+}
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+KIT_FILES = ("resume", "cover_letter")
+
+TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+TEMPLATES.env.filters["web_url"] = lambda url: urlsplit(url or "").scheme in ("http", "https")
+TEMPLATES.env.globals["READY_ACTIONS"] = (MATCHED, TAILOR_FAILED, KIT_READY, NOTIFIED)
+TEMPLATES.env.globals["LATER"] = LATER
+
+
+@dataclass
+class Dashboard:
+    settings: Settings
+    engine: Engine
+    profile: dict
+    resume: str
+    make_llm: Callable[[int], LLMClient]
+    runner: LocalRunner
+
+
+def create_app(dash: Dashboard) -> FastAPI:
+    app = FastAPI(title="Job Apply Agent")
+
+    @app.middleware("http")
+    async def posts_come_from_the_page(request: Request, call_next):
+        # Cross-site forms cannot set this header, so another site cannot press our buttons.
+        if request.method == "POST" and request.headers.get("HX-Request") != "true":
+            return PlainTextResponse("Use the dashboard page.", status_code=403)
+        return await call_next(request)
+
+    def row(request: Request, lead_id: int, message: str, error: bool = False, expect=None):
+        with session_scope(dash.engine) as session:
+            lead = session.get(JobLeadRow, lead_id)
+            if lead is None:
+                raise HTTPException(404, "no such job")
+            if expect is not None:
+                error = lead.status != expect
+            return TEMPLATES.TemplateResponse(
+                request, "_row.html", {"lead": lead, "message": message, "error": error}
+            )
+
+    def act(request: Request, lead_id: int, action: Callable[[Session], object], done: str):
+        try:
+            with session_scope(dash.engine) as session:
+                action(session)
+        except ActionRefused as exc:
+            if "no such job" in str(exc):
+                raise HTTPException(404, "no such job") from exc
+            return row(request, lead_id, str(exc), error=True)
+        except OSError as exc:  # dismiss could not delete the kit; the status is unchanged
+            return row(request, lead_id, f"#{lead_id}: could not delete the kit: {exc}", error=True)
+        return row(request, lead_id, done)
+
+    @app.get("/", response_class=HTMLResponse)
+    def index(request: Request, tab: str = "ready"):
+        if tab not in TABS:
+            tab = "ready"
+        with session_scope(dash.engine) as session:
+            counts = dict(
+                session.execute(
+                    select(JobLeadRow.status, func.count()).group_by(JobLeadRow.status)
+                ).all()
+            )
+            leads = session.scalars(
+                select(JobLeadRow)
+                .where(JobLeadRow.status.in_(TABS[tab][1]))
+                .order_by(JobLeadRow.score.desc().nulls_last(), JobLeadRow.id)
+            ).all()
+        tabs = [
+            (key, label, sum(counts.get(status, 0) for status in statuses))
+            for key, (label, statuses) in TABS.items()
+        ]
+        return TEMPLATES.TemplateResponse(
+            request, "index.html", {"tabs": tabs, "tab": tab, "leads": leads}
+        )
+
+    @app.get("/jobs/{lead_id}/files/{kind}")
+    def download(lead_id: int, kind: str):
+        if kind not in KIT_FILES:
+            raise HTTPException(404, "no such file")
+        with session_scope(dash.engine) as session:
+            lead = session.get(JobLeadRow, lead_id)
+            folder = kit_folder(lead, dash.settings) if lead else None
+            path = getattr(lead, f"{kind}_path") if lead else None
+        if folder is None or not path:
+            raise HTTPException(404, "no such file")
+        file = Path(path).resolve()
+        if file.parent != folder or not file.is_file():
+            raise HTTPException(404, "no such file")
+        return FileResponse(file, media_type=DOCX, filename=f"{folder.name}_{kind}.docx")
+
+    @app.post("/jobs/{lead_id}/applied", response_class=HTMLResponse)
+    def applied(request: Request, lead_id: int, note: Annotated[str, Form()] = ""):
+        with session_scope(dash.engine) as session:
+            message = archive_applied(session, [lead_id], dash.settings, note=note)[0]
+        return row(request, lead_id, message, expect=APPLIED)
+
+    @app.post("/jobs/{lead_id}/later", response_class=HTMLResponse)
+    def later(request: Request, lead_id: int):
+        return act(request, lead_id, lambda s: mark_later(s, lead_id), "moved to Later")
+
+    @app.post("/jobs/{lead_id}/ready", response_class=HTMLResponse)
+    def ready(request: Request, lead_id: int):
+        return act(request, lead_id, lambda s: back_to_ready(s, lead_id), "back in Ready")
+
+    @app.post("/jobs/{lead_id}/dismiss", response_class=HTMLResponse)
+    def dismissed(request: Request, lead_id: int):
+        return act(request, lead_id, lambda s: dismiss(s, lead_id, dash.settings), "dismissed")
+
+    return app
