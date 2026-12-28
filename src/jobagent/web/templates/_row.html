@@ -16,6 +16,12 @@
       {% if lead.cover_letter_path %}
         · <a href="/jobs/{{ lead.id }}/files/cover_letter">Cover letter</a>
       {% endif %}
+    {% elif lead.status in ("matched", "tailor_failed") %}
+      <button hx-post="/jobs/{{ lead.id }}/tailor" hx-target="#job-{{ lead.id }}" hx-swap="outerHTML"
+              hx-disabled-elt="this" hx-indicator="#spin-{{ lead.id }}">{{ "Try again" if lead.status == "tailor_failed" else "Tailor" }}</button>
+      <span id="spin-{{ lead.id }}" class="htmx-indicator">tailoring, about 30 seconds…</span>
+    {% elif lead.status == "tailoring" %}
+      Tailoring…
     {% endif %}
   </td>
   <td>

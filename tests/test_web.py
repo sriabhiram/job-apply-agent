@@ -1,3 +1,5 @@
+import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -10,7 +12,9 @@ from sqlalchemy.pool import StaticPool
 from jobagent.db.tables import Base, JobLeadRow
 from jobagent.web.app import Dashboard, create_app
 from jobagent.web.runner import LocalRunner
-from tests.test_evaluate import _lead
+from tests.fakes import FakeLLM
+from tests.test_evaluate import PROFILE, _lead
+from tests.test_tailor import BASE, good
 
 HX = {"HX-Request": "true"}
 
@@ -258,3 +262,65 @@ def test_the_cover_letter_link_needs_a_cover_letter(engine, settings, client):
     _with_kit(engine, settings, 1, cover_letter_path=None)
     page = client.get("/").text
     assert "/jobs/1/files/resume" in page and "/jobs/1/files/cover_letter" not in page
+
+
+FAST_RUN = [sys.executable, "-c", "print('Step 1/3 ingest', flush=True); print('Done')"]
+SLOW_RUN = [sys.executable, "-c", "import time; time.sleep(30)"]
+
+
+@pytest.fixture
+def tailoring_client(make_client):
+    return make_client(
+        profile=PROFILE, resume=BASE, make_llm=lambda budget: FakeLLM(lambda p, s: good())
+    )
+
+
+def test_tailor_builds_the_kit_and_shows_the_downloads(engine, tailoring_client):
+    _add(engine, 1)
+    page = tailoring_client.post("/jobs/1/tailor", headers=HX).text
+    assert "kit ready" in page and 'href="/jobs/1/files/resume"' in page
+    assert _get(engine, 1).status == "kit_ready"
+    assert tailoring_client.get("/jobs/1/files/resume").status_code == 200
+
+
+def test_a_refused_tailor_shows_why(engine, tailoring_client):
+    _add(engine, 1, status="applied")
+    page = tailoring_client.post("/jobs/1/tailor", headers=HX).text
+    assert 'class="error"' in page and "cannot tailor a job that is applied" in page
+
+
+def test_tailor_buttons_follow_the_status(engine, settings, client):
+    _add(engine, 1)
+    _add(engine, 2, status="tailor_failed", reason="tailoring rejected: x")
+    _with_kit(engine, settings, 3)
+    _add(engine, 4, status="tailoring")
+    page = client.get("/").text
+    assert 'hx-post="/jobs/1/tailor"' in page and ">Tailor<" in page
+    assert 'hx-post="/jobs/2/tailor"' in page and ">Try again<" in page
+    assert 'hx-post="/jobs/3/tailor"' not in page
+    assert 'hx-post="/jobs/4/tailor"' not in page and "Tailoring…" in page
+
+
+def test_run_now_starts_a_run_and_reports_progress(make_client, tmp_path):
+    runner = LocalRunner(tmp_path / "runs", FAST_RUN)
+    client = make_client(runner=runner)
+    assert 'hx-post="/run"' in client.get("/").text
+    assert "started" in client.post("/run", headers=HX).text
+    deadline = time.time() + 10
+    while runner.status().running:
+        assert time.time() < deadline
+        time.sleep(0.05)
+    panel = client.get("/run").text
+    assert "Done" in panel and "Last run" in panel and "every 3s" not in panel
+
+
+def test_run_now_is_refused_while_a_run_is_going(make_client, tmp_path):
+    runner = LocalRunner(tmp_path / "runs", SLOW_RUN)
+    client = make_client(runner=runner)
+    try:
+        client.post("/run", headers=HX)
+        panel = client.post("/run", headers=HX).text
+        assert "already in progress" in panel and 'hx-trigger="every 3s"' in panel
+    finally:
+        runner._process.terminate()
+        runner._process.wait()

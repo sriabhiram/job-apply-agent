@@ -1,0 +1,12 @@
+<section id="run" {% if run.running %}hx-get="/run" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  <button hx-post="/run" hx-target="#run" hx-swap="outerHTML" {% if run.running %}disabled{% endif %}>Run now</button>
+  {% if run.running %}
+    <span>Running <code>jobagent daily</code> (started {{ run.started_at | clock }})…</span>
+  {% elif run.started_at %}
+    <span>Last run started {{ run.started_at | clock }}{% if run.exit_code not in (none, 0) %}, failed (exit {{ run.exit_code }}){% endif %}.</span>
+  {% else %}
+    <span>Reads job-alert emails and scores new jobs.</span>
+  {% endif %}
+  {% if message %}<span class="flash">{{ message }}</span>{% endif %}
+  {% if run.lines %}<pre>{{ run.lines | join("\n") }}</pre>{% endif %}
+</section>

@@ -1,8 +1,10 @@
 import argparse
 import secrets
 import sys
+from pathlib import Path
 
 import httpx
+import uvicorn
 from google.genai import errors
 from sqlalchemy import func, select, text
 
@@ -16,11 +18,14 @@ from jobagent.ingest.service import run_ingest
 from jobagent.jd.linkedin_guest import LinkedInGuestClient
 from jobagent.llm import LLMClient, LLMModelNotFound
 from jobagent.llm_log import db_recorder
+from jobagent.ondemand import web_llm_factory
 from jobagent.profile import load_profile, read_resume
 from jobagent.settings import get_settings
 from jobagent.status import ERROR, KIT_READY, TAILOR_FAILED
 from jobagent.storage import ObjectStore
 from jobagent.tailor import tailor_matched
+from jobagent.web.app import Dashboard, create_app
+from jobagent.web.runner import LocalRunner
 
 
 def _cmd_ingest() -> int:
@@ -112,6 +117,26 @@ def _cmd_applied(ids: list[int]) -> int:
     with session_scope(make_engine(settings.database_url)) as session:
         messages = archive_applied(session, ids, settings)
     _print_all(messages)
+    return 0
+
+
+def _cmd_web(port: int) -> int:
+    """Serve the dashboard on this machine only."""
+    settings = get_settings()
+    _require_gemini_key(settings)
+    profile = load_profile(settings)
+    resume = read_resume(profile["resume_file"])
+    engine = make_engine(settings.database_url)
+    dash = Dashboard(
+        settings=settings,
+        engine=engine,
+        profile=profile,
+        resume=resume,
+        make_llm=web_llm_factory(settings, engine),
+        runner=LocalRunner(Path(settings.run_log_dir)),
+    )
+    print(f"Dashboard: http://127.0.0.1:{port}  (Ctrl+C to stop)", flush=True)
+    uvicorn.run(create_app(dash), host="127.0.0.1", port=port)
     return 0
 
 
@@ -224,10 +249,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     applied.add_argument("ids", nargs="+", type=int, metavar="id")
     sub.add_parser("cleanup", help="delete kits older than kit_max_age_days and expire their jobs")
+    web = sub.add_parser("web", help="open the dashboard on http://127.0.0.1 (this machine only)")
+    web.add_argument("--port", type=int, default=8000)
     sub.add_parser("check-services", help="test Neon Postgres, Auth and Object Storage end to end")
     args = parser.parse_args(argv)
     if args.command == "applied":
         return _cmd_applied(args.ids)
+    if args.command == "web":
+        return _cmd_web(args.port)
     commands = {
         "ingest": _cmd_ingest,
         "gmail-auth": _cmd_gmail_auth,

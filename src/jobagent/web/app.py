@@ -1,5 +1,6 @@
 """The dashboard: job lists, kit downloads and status buttons. Started by `jobagent web`."""
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,7 @@ from jobagent.db.session import session_scope
 from jobagent.db.tables import JobLeadRow
 from jobagent.housekeeping import archive_applied, kit_folder
 from jobagent.llm import LLMClient
+from jobagent.ondemand import tailor_one
 from jobagent.settings import Settings
 from jobagent.status import (
     APPLIED,
@@ -29,7 +31,7 @@ from jobagent.status import (
     TAILOR_FAILED,
     TAILORING,
 )
-from jobagent.web.runner import LocalRunner
+from jobagent.web.runner import LocalRunner, RunRefused, RunStatus
 
 TABS = {
     "ready": ("Ready", (MATCHED, TAILORING, TAILOR_FAILED, KIT_READY, NOTIFIED)),
@@ -52,6 +54,7 @@ def _is_web_url(url: str | None) -> bool:
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 TEMPLATES.env.filters["web_url"] = _is_web_url
+TEMPLATES.env.filters["clock"] = lambda ts: time.strftime("%d %b %H:%M", time.localtime(ts))
 TEMPLATES.env.globals["READY_ACTIONS"] = LATER_FROM
 TEMPLATES.env.globals["LATER"] = LATER
 
@@ -124,9 +127,9 @@ def create_app(dash: Dashboard) -> FastAPI:
             (key, label, sum(counts.get(status, 0) for status in statuses))
             for key, (label, statuses) in TABS.items()
         ]
-        return TEMPLATES.TemplateResponse(
-            request, "index.html", {"tabs": tabs, "tab": tab, "leads": leads}
-        )
+        context = {"tabs": tabs, "tab": tab, "leads": leads}
+        context |= {"run": dash.runner.status(), "message": ""}
+        return TEMPLATES.TemplateResponse(request, "index.html", context)
 
     @app.get("/jobs/{lead_id}/files/{kind}")
     def download(lead_id: int, kind: str):
@@ -169,5 +172,26 @@ def create_app(dash: Dashboard) -> FastAPI:
     @app.post("/jobs/{lead_id}/dismiss", response_class=HTMLResponse)
     def dismissed(request: Request, lead_id: int):
         return act(request, lead_id, lambda s: dismiss(s, lead_id, dash.settings), "dismissed")
+
+    def run_panel(request: Request, run: RunStatus, message: str = ""):
+        return TEMPLATES.TemplateResponse(request, "_run.html", {"run": run, "message": message})
+
+    @app.post("/jobs/{lead_id}/tailor", response_class=HTMLResponse)
+    def tailor(request: Request, lead_id: int):
+        outcome = tailor_one(
+            dash.engine, lead_id, dash.profile, dash.resume, dash.settings, dash.make_llm
+        )
+        return row(request, lead_id, outcome.message, error=not outcome.ok)
+
+    @app.get("/run", response_class=HTMLResponse)
+    def run_status(request: Request):
+        return run_panel(request, dash.runner.status())
+
+    @app.post("/run", response_class=HTMLResponse)
+    def run_now(request: Request):
+        try:
+            return run_panel(request, dash.runner.start(), "started")
+        except RunRefused as exc:
+            return run_panel(request, dash.runner.status(), str(exc))
 
     return app

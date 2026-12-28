@@ -146,3 +146,16 @@ def test_status_lists_kit_ready_jobs_with_their_files(monkeypatch, make_settings
     assert "Engineer 3 at Acme: fits" in errored
     assert "url: https://example.com/3" in errored
     assert "Engineer 2" not in errored
+
+
+def test_web_serves_on_localhost_only(monkeypatch, make_settings):
+    import uvicorn
+
+    settings = make_settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "load_profile", lambda _settings: {"resume_file": "resume.md"})
+    monkeypatch.setattr(cli, "read_resume", lambda _path: "resume")
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, host, port: seen.update(host=host, port=port))
+    assert main(["web", "--port", "8123"]) == 0
+    assert seen == {"host": "127.0.0.1", "port": 8123}

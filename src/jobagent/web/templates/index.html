@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Job Apply Agent</h1>
+{% include "_run.html" %}
 <nav>
 {% for key, label, count in tabs %}
   <a href="/?tab={{ key }}" class="{{ 'active' if key == tab else '' }}">{{ label }} ({{ count }})</a>

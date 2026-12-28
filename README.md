@@ -2,7 +2,7 @@
 
 A Python agent that you run once a day. It reads your job alert emails, fetches the job descriptions, scores each job against your resume, and builds a tailored resume and cover letter for each matched job. **You apply yourself:** the agent never fills or submits application forms.
 
-> Status: **working MVP** that runs on your Mac and keeps its state in Neon. The digest email, dashboard and cloud deployment in the [design spec](docs/superpowers/specs/2026-12-22-application-kit-redesign-design.md) are later stages.
+> Status: **working MVP** that runs on your Mac and keeps its state in Neon. The digest email, dashboard login and cloud deployment in the [design spec](docs/superpowers/specs/2026-12-22-application-kit-redesign-design.md) are later stages.
 
 ## What it does
 
@@ -49,6 +49,7 @@ The MVP is deliberately small: run `uv run jobagent daily`, open the files liste
 | `uv run jobagent status` | Counts per status, plus each `kit_ready` job with its id, score, reason, job URL and resume path (the cover letter is in the same folder), and each `tailor_failed` or `error` job with its URL and reason. |
 | `uv run jobagent applied <id> [<id> ...]` | Run this after you apply (ids from `status`). Marks the job `applied`, zips its kit folder to `output/archive/<folder>.zip` (kept for good) and deletes the folder. |
 | `uv run jobagent cleanup` | Deletes kit folders whose `resume.docx` is older than `JOBAGENT_KIT_MAX_AGE_DAYS` and marks those jobs `expired`. `daily` runs it for you. Applied jobs and `output/archive/` are never touched. |
+| `uv run jobagent web` | Opens the dashboard at http://127.0.0.1:8000 (this machine only). Tabs Ready, Later, Applied and Dismissed; each job has its score, reason, matched skills and an Open job link. **Tailor** builds the resume and cover letter for one job (about 30 seconds; at most `JOBAGENT_WEB_TAILOR_DAILY_BUDGET` Gemini calls a day), then shows download links. **Applied**, **Later** and **Dismiss** replace the `applied` command. **Run now** starts `jobagent daily` in the background and shows its output. |
 
 Job states: `new` -> `matched` or `skipped`, then `matched` -> `kit_ready` or `tailor_failed` (the fact check rejected the documents). A job that hits an unexpected error, or gets only invalid model output, while tailoring is marked `error`. A job already seen (unique `dedupe_key`) is never added again.
 
@@ -90,8 +91,10 @@ Reading emails uses no LLM. Gemini is only used to score jobs and tailor documen
 | `JOBAGENT_GEMINI_MODELS` | `gemini-3.8-flash,gemini-3.5-flash-lite,gemini-2.5-flash-lite` | Pinned models, tried in order when one is overloaded or retired. `-latest` aliases are rejected. `gemini-2.5-flash-lite` only works for accounts with earlier 2.5 usage, so it is last. |
 | `JOBAGENT_LLM_BACKOFF_SECONDS` | `5,15,30` | Waits between retries of the same model after a 429 or 5xx error or a timeout. |
 | `JOBAGENT_LLM_BUDGET_PER_RUN` | `60` | Hard cap on Gemini attempts per run. Every attempt counts. |
-| `JOBAGENT_DAILY_KIT_CAP` | `10` | Most resume and cover letter kits built per `daily` run. |
+| `JOBAGENT_DAILY_KIT_CAP` | `10` | Most resume and cover letter kits built per daily run. `0` builds none, so kits are built only with the dashboard's Tailor button. |
 | `JOBAGENT_KIT_MAX_AGE_DAYS` | `14` | Days a kit folder is kept before `cleanup` deletes it and expires the job. |
+| `JOBAGENT_WEB_TAILOR_DAILY_BUDGET` | `20` | Gemini calls per day (UTC) for the dashboard's Tailor button. |
+| `JOBAGENT_RUN_LOG_DIR` | `logs` | Where the dashboard writes the output of runs it starts. |
 
 - Calls are also paced (`JOBAGENT_GEMINI_MIN_INTERVAL_SECONDS`, default 5s).
 - `daily` prints how many Gemini calls it made. With `skills` set in `profile.yaml`, scoring is a handful of calls; each kit adds one or two.
