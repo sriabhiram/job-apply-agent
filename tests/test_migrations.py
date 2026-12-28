@@ -72,3 +72,22 @@ def test_status_data_migration_up_and_down(tmp_path):
         "k4": "skipped",
         "k5": "new",
     }
+
+
+def test_dashboard_migration_down_releases_tailoring_jobs(tmp_path):
+    url = f"sqlite:///{tmp_path / 'down.db'}"
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "head")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO job_leads (source, url, dedupe_key, jd_status, first_seen, status) "
+                "VALUES ('linkedin', 'https://x/1', 'k1', 'fetched', '2026-12-28 00:00:00', "
+                "'tailoring')"
+            )
+        )
+    command.downgrade(cfg, "0003")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT status FROM job_leads")).scalar_one() == "matched"

@@ -44,6 +44,10 @@ class JobLeadRow(Base):
     user_note: Mapped[str | None] = mapped_column(Text)
     kit_prefix: Mapped[str | None] = mapped_column(String(500))
     jd_source: Mapped[str | None] = mapped_column(String(20))
+    # Skills from the resume that the job asks for, as reported by the scorer.
+    matched_skills: Mapped[list | None] = mapped_column(JSON)
+    # Set while the dashboard builds this job's kit (status `tailoring`).
+    tailor_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class RunRow(Base):

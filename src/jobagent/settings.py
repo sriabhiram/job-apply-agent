@@ -96,10 +96,15 @@ class Settings(BaseSettings):
     llm_backoff_seconds: str = "5,15,30"
     # Hard cap on Gemini attempts per process run (every attempt counts).
     llm_budget_per_run: int = Field(default=60, ge=1)
-    # Max tailored resume/cover-letter kits built per daily run.
-    daily_kit_cap: int = Field(default=10, ge=1)
+    # Max tailored resume/cover-letter kits built per daily run. 0 builds none: kits are then
+    # built on demand with the dashboard's Tailor button.
+    daily_kit_cap: int = Field(default=10, ge=0)
     # Kits not acted on for this many days are deleted and their jobs marked expired.
     kit_max_age_days: int = Field(default=14, ge=1)
+    # Gemini calls per UTC day for the dashboard's Tailor button.
+    web_tailor_daily_budget: int = Field(default=20, ge=1)
+    # Where the dashboard writes the logs of the runs it starts.
+    run_log_dir: str = "logs"
 
     # Candidate profile + preferences (YAML) and where tailored files are written.
     profile_file: str = "profile.yaml"

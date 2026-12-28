@@ -359,6 +359,11 @@ def tailor_matched(
     session: Session, profile: dict, resume: str, llm: LLMClient, settings: Settings
 ) -> int:
     """Build kits for matched jobs, best score first, up to the daily cap. Returns kits built."""
+    if settings.daily_kit_cap == 0:
+        print(
+            "Step 3/3 tailor: off (daily_kit_cap=0); use the dashboard's Tailor button", flush=True
+        )
+        return 0
     leads = session.scalars(
         select(JobLeadRow)
         .where(JobLeadRow.status == MATCHED)

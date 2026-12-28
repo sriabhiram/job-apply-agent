@@ -11,10 +11,11 @@ from sqlalchemy.orm import Session
 from jobagent.db.tables import JobLeadRow
 from jobagent.llm import LLMClient, LLMInvalidOutput, LLMUnavailable
 from jobagent.status import MATCHED, NEW, SKIPPED
-from jobagent.textutil import mentions
+from jobagent.textutil import mentions, normalize
 
 BATCH_SIZE = 10  # jobs scored per Gemini call
 JD_CHARS = 3000  # job description characters sent to Gemini per job
+MAX_SKILLS = 8  # matched skills kept per job
 
 
 class Verdict(BaseModel):
@@ -22,6 +23,10 @@ class Verdict(BaseModel):
     score: int = Field(description="0-100: how well the candidate fits this job")
     apply: bool = Field(description="true if the candidate should apply")
     reason: str = Field(description="One short sentence explaining the decision")
+    matched_skills: list[str] = Field(
+        description="Skills from the candidate's resume that this job asks for, "
+        "most important first"
+    )
 
 
 class BatchEvaluation(BaseModel):
@@ -59,6 +64,15 @@ def prefilter(lead: JobLeadRow, prefs: dict) -> str | None:
         if hits < needed:
             return f"description mentions only {hits} of your skills (needs {needed})"
     return None
+
+
+def _known_skills(skills: list[str], resume: str) -> list[str]:
+    """The skills the resume really names, without duplicates, at most MAX_SKILLS."""
+    kept: dict[str, str] = {}
+    for skill in skills:
+        if mentions(resume, skill):
+            kept.setdefault(normalize(skill), skill.strip())
+    return list(kept.values())[:MAX_SKILLS]
 
 
 def _batch_prompt(batch: list[JobLeadRow], preferences: str, resume: str) -> str:
@@ -127,6 +141,7 @@ def evaluate_new(session: Session, profile: dict, resume: str, llm: LLMClient) -
             if verdict is None:
                 continue  # no verdict returned: stays 'new' and is retried on the next run
             lead.score, lead.reason = verdict.score, verdict.reason
+            lead.matched_skills = _known_skills(verdict.matched_skills, resume)
             lead.status = MATCHED if verdict.apply and verdict.score >= min_score else SKIPPED
             matched += lead.status == MATCHED
             print(

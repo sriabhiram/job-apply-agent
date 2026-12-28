@@ -923,3 +923,12 @@ def test_docx_edits_outside_the_body_are_sent_back(tmp_path, docx_base, edit, pr
     lead.id = 1
     tailor_lead(lead, profile, read_resume(str(docx_base)), llm, str(tmp_path / "out"))
     assert problem in llm.calls[1][1]
+
+
+def test_a_daily_kit_cap_of_zero_builds_no_kits(session, make_settings, capsys):
+    _matched(session, 1, 90)
+    llm = FakeLLM(lambda p, s: good())
+    assert tailor_matched(session, PROFILE, BASE, llm, make_settings(daily_kit_cap=0)) == 0
+    assert llm.calls == []
+    assert session.query(JobLeadRow).one().status == "matched"
+    assert "Tailor button" in capsys.readouterr().out

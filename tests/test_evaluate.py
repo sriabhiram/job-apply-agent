@@ -52,7 +52,9 @@ def _score_all(prompt, schema, score=80, apply=True):
     """Fake Gemini: return one verdict for every `id=N` in the prompt."""
     ids = [int(i) for i in re.findall(r"### JOB id=(\d+)", prompt)]
     return BatchEvaluation(
-        verdicts=[Verdict(id=i, score=score, apply=apply, reason="fits") for i in ids]
+        verdicts=[
+            Verdict(id=i, score=score, apply=apply, reason="fits", matched_skills=[]) for i in ids
+        ]
     )
 
 
@@ -130,7 +132,9 @@ def test_evaluate_applies_model_decision_and_min_score(session):
 
 def test_evaluate_leaves_jobs_without_a_verdict_for_next_run(session):
     def partial(prompt, schema):
-        return BatchEvaluation(verdicts=[Verdict(id=1, score=90, apply=True, reason="ok")])
+        return BatchEvaluation(
+            verdicts=[Verdict(id=1, score=90, apply=True, reason="ok", matched_skills=[])]
+        )
 
     session.add_all([_lead(1), _lead(2)])
     session.commit()
@@ -197,3 +201,30 @@ def test_no_transaction_is_open_during_the_llm_call(session):
     session.commit()
     evaluate_new(session, PROFILE, "resume", FakeLLM(handler))
     assert seen == [False, False]
+
+
+def test_matched_skills_are_kept_only_when_the_resume_names_them(session):
+    def scored(prompt, schema):
+        skills = ["Python", "Kubernetes", "PostgreSQL", "python"]
+        return BatchEvaluation(
+            verdicts=[Verdict(id=1, score=90, apply=True, reason="ok", matched_skills=skills)]
+        )
+
+    session.add(_lead(1))
+    session.commit()
+    evaluate_new(session, PROFILE, "Built Python and PostgreSQL services.", FakeLLM(scored))
+    assert session.query(JobLeadRow).one().matched_skills == ["Python", "PostgreSQL"]
+
+
+def test_matched_skills_are_capped(session):
+    def scored(prompt, schema):
+        skills = [f"skill{n}" for n in range(12)]
+        return BatchEvaluation(
+            verdicts=[Verdict(id=1, score=90, apply=True, reason="ok", matched_skills=skills)]
+        )
+
+    session.add(_lead(1))
+    session.commit()
+    resume = " ".join(f"skill{n}" for n in range(12))
+    evaluate_new(session, PROFILE, resume, FakeLLM(scored))
+    assert session.query(JobLeadRow).one().matched_skills == [f"skill{n}" for n in range(8)]
