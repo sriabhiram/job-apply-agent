@@ -26,7 +26,7 @@ The agent never fills or submits application forms.
 |---|---|
 | Form filling | Unwired, not deleted. `apply.py` and the `browser_use` dependency stay in the codebase, but nothing calls them: the `jobagent apply` command is removed from the CLI and the daily job never runs the browser agent. Deleting them is a later decision |
 | Apply assist | Dashboard "Open job" button opens the original posting in a new tab in the user's own browser, beside download buttons for the kit |
-| Notification | Daily digest email from the user's Gmail to themselves (`gmail.send` scope added) |
+| Notification | Optional, built last: daily digest email from the user's Gmail to themselves (`gmail.send` scope added), with DOCX attachments. The hosted dashboard comes first |
 | Review UI | Web dashboard: FastAPI, Jinja2, HTMX, behind Neon Auth with a single-email allowlist |
 | Runtime | Google Cloud Run Job (daily, via Cloud Scheduler) plus Cloud Run Service (dashboard). One Docker image. Secrets in Secret Manager |
 | LLM | Gemini only, as an ordered chain of pinned model versions behind `llm.ask` |
@@ -137,6 +137,16 @@ After tailoring, code extracts employers, job titles, date ranges and skill keyw
 
 ### 7.2 Dashboard
 
+**First version (stage 3).** Runs on the user's machine as `jobagent web` (FastAPI, Jinja2, HTMX), with the same code deployed to Cloud Run in stage 4. It has:
+
+- **Job lists** by tab (Ready, Later, Applied, Dismissed), sorted by score, each row showing score, reason and matched skills. Matched skills are new data: the scorer's `Verdict` gains `matched_skills: list[str]` (skills from the candidate's resume that the job asks for), stored in a new `job_leads.matched_skills` JSON column. Jobs scored before this change show no skills.
+- **Per row:** an "Open job" link to the original posting (new tab) and download links for the resume and cover letter (DOCX).
+- **Buttons:** Applied (with an optional note), Later, Dismiss, and "Run daily now". Applied, Later and Dismiss replace `jobagent applied` where there is no CLI (the cloud). "Run daily now" starts the daily pipeline (a background process locally, the Cloud Run Job in the cloud) and shows its progress from the `runs` table.
+- **Login:** Neon Auth, single-email allowlist (section 8). Locally the dashboard binds to `127.0.0.1` and needs no login unless `JOBAGENT_WEB_AUTH=1`.
+- **Not in the first version:** "Tailor now" for matched jobs without a kit, "Regenerate", and the Runs page. They stay in the list below as later additions.
+
+The full list of features:
+
 - **List:** tabs Ready (`kit_ready`, `notified`, `no_jd`), Later, Applied, Dismissed. Sorted by score; filter by source and company. `later` jobs are pinned to the top of Ready.
 - **Detail:** full JD, score and reasons, "Open job" (original URL, new tab), downloads for resume and cover letter in DOCX and PDF (presigned links, 15-minute expiry), actions Applied (with optional note), Later, Dismiss.
 - **Regenerate kit:** re-tailor with the user's note as an extra instruction. Same no-fabrication check. Counts against the LLM budget of the dashboard service (separate default of 20 per day).
@@ -179,9 +189,9 @@ After tailoring, code extracts employers, job titles, date ranges and skill keyw
 
 ## 12. Staged delivery
 
-1. **Stabilize:** short transactions, `llm.py` with the Gemini chain, split `pipeline.py` into `evaluate.py` and `tailor.py`, unwire `jobagent apply` (keep `apply.py` and `browser_use`), new statuses and migration.
-2. **Kits:** no-fabrication check, PDF rendering, object storage upload.
-3. **JD coverage:** ATS and Naukri fetchers, email-text fallback.
-4. **Digest:** `gmail.send`, digest email, dry-run mode.
-5. **Dashboard:** list, detail, downloads, status actions, regenerate, runs page.
-6. **Cloud:** Docker image, Cloud Run Job and Service, Cloud Scheduler, Secret Manager, published OAuth app.
+1. **Stabilize** (done): short transactions, `llm.py` with the Gemini chain, split `pipeline.py` into `evaluate.py` and `tailor.py`, unwire `jobagent apply` (keep `apply.py` and `browser_use`), new statuses and migration.
+2. **Kits** (done for local files): no-fabrication check, `.docx` base resume kept in layout, kit folders named `<company>_<role>_<id>` with apply links, `applied` and `cleanup` commands (section 5.1.1). Still open: object storage upload, PDF rendering (dropped for now: DOCX only).
+3. **Dashboard** (next): section 7.2, first version, running locally.
+4. **Cloud:** a kit storage layer with a local-folder and an object-storage version (so `applied`, `cleanup`, the dashboard downloads and tailoring all work in both places), the JD fallback from the alert email text (LinkedIn blocks datacenter addresses), Docker image, Cloud Run Job (`jobagent daily`) and Service (dashboard), Cloud Scheduler (daily, 07:00 Asia/Kolkata), Secret Manager, a budget alert, a deploy script.
+5. **Digest email** (optional, last; build only if the hosted dashboard is not enough): `gmail.send`, one HTML email per day with a card per `kit_ready` job and the DOCX resume and cover letter attached for each (up to 10), dry-run mode. Section 7.1 applies, except PDFs become DOCX and the attachment limit becomes 10 jobs.
+6. **Later dashboard additions:** Tailor now, Regenerate with a note, Runs page. JD coverage (ATS and Naukri fetchers).
