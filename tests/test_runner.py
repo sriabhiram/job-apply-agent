@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -89,3 +90,89 @@ def test_the_log_tail_is_limited(tmp_path):
     runner = LocalRunner(tmp_path, many)
     runner.start()
     assert _wait(runner).lines == [str(n) for n in range(25, 40)]
+
+
+@pytest.fixture
+def spawned(monkeypatch):
+    """Every child started during the test, killed and reaped afterwards."""
+    children = []
+
+    class Recorded(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            children.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
+    yield children
+    for child in children:
+        child.kill()
+        child.wait()
+
+
+def test_two_starts_at_once_launch_only_one_run(tmp_path, spawned):
+    def slow_clock():
+        time.sleep(0.2)  # holds both callers between the running check and the spawn
+        return time.time()
+
+    runner = LocalRunner(tmp_path, SLOW, clock=slow_clock)
+    barrier = threading.Barrier(2)
+    outcomes = []
+
+    def press():
+        barrier.wait()
+        try:
+            runner.start()
+            outcomes.append("started")
+        except RunRefused:
+            outcomes.append("refused")
+
+    threads = [threading.Thread(target=press) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert sorted(outcomes) == ["refused", "started"]
+    assert len(spawned) == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        "[]",
+        "null",
+        "{}",
+        '{"pid": 1, "log": "x.log"}',
+        '{"pid": "1", "log": "x.log", "started": 0}',
+        '{"pid": 0, "log": "x.log", "started": 0}',
+        '{"pid": 1, "log": null, "started": 0}',
+        '{"pid": 1, "log": "x.log", "started": "now"}',
+        '{"pid": 100000000000000000000, "log": "x.log", "started": 0}',
+    ],
+)
+def test_a_corrupt_state_file_does_not_block_a_run(tmp_path, spawned, content):
+    (tmp_path / "current.json").write_text(content)
+    runner = LocalRunner(tmp_path, FAST, clock=lambda: 1.0)
+    assert runner.status().running is False
+    assert runner.start().running
+    assert _wait(runner).exit_code == 0
+
+
+def test_a_child_is_killed_if_its_state_cannot_be_written(tmp_path, spawned, monkeypatch):
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        LocalRunner(tmp_path, SLOW).start()
+    assert len(spawned) == 1 and spawned[0].returncode is not None
+
+
+def test_a_failing_run_reports_its_exit_code_and_error(tmp_path):
+    failing = [sys.executable, "-c", "import sys; sys.exit('ingest blew up')"]
+    runner = LocalRunner(tmp_path, failing)
+    runner.start()
+    status = _wait(runner)
+    assert status.exit_code == 1
+    assert status.lines == ["ingest blew up"]

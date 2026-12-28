@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -42,6 +43,7 @@ class LocalRunner:
         self._clock = clock
         self._state = self.log_dir / "current.json"
         self._process: subprocess.Popen | None = None
+        self._lock = threading.Lock()
 
     def status(self) -> RunStatus:
         state = self._read()
@@ -53,33 +55,47 @@ class LocalRunner:
         return RunStatus(running, state["started"], _tail(Path(state["log"])), exit_code)
 
     def start(self) -> RunStatus:
-        if self.status().running:
-            raise RunRefused("a run is already in progress")
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        started = self._clock()
-        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
-        log = self.log_dir / f"daily-{stamp}.log"
-        with log.open("w") as out:
-            self._process = subprocess.Popen(
-                self.command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
-            )
-        self._state.write_text(
-            json.dumps({"pid": self._process.pid, "log": str(log), "started": started})
-        )
-        return self.status()
+        with self._lock:
+            if self.status().running:
+                raise RunRefused("a run is already in progress")
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            started = self._clock()
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
+            log = self.log_dir / f"daily-{stamp}.log"
+            with log.open("w") as out:
+                self._process = subprocess.Popen(
+                    self.command, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+                )
+            try:
+                self._write({"pid": self._process.pid, "log": str(log), "started": started})
+            except BaseException:
+                self._process.kill()
+                self._process.wait()
+                raise
+            return self.status()
+
+    def _write(self, state: dict) -> None:
+        temp = self._state.with_suffix(".tmp")
+        temp.write_text(json.dumps(state))
+        os.replace(temp, self._state)
 
     def _read(self) -> dict | None:
         try:
-            return json.loads(self._state.read_text())
+            state = json.loads(self._state.read_text())
         except (OSError, ValueError):
             return None
+        match state:
+            # os.kill treats a pid of 0 or below as a process group, which would look alive
+            case {"pid": int(pid), "log": str(), "started": int() | float()} if pid > 0:
+                return state
+        return None
 
     def _alive(self, pid: int) -> bool:
         if self._process is not None and self._process.pid == pid:
             return self._process.poll() is None  # poll() also reaps a finished child
         try:
             os.kill(pid, 0)
-        except OSError:
+        except (OSError, OverflowError):
             return False
         return True
 
