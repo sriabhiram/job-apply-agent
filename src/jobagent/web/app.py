@@ -63,8 +63,8 @@ TEMPLATES.env.globals["LATER"] = LATER
 class Dashboard:
     settings: Settings
     engine: Engine
-    profile: dict
-    resume: str
+    # Called for every Tailor request: the base resume may be edited while the dashboard runs.
+    load_candidate: Callable[[], tuple[dict, str]]
     make_llm: Callable[[int], LLMClient]
     runner: LocalRunner
 
@@ -179,9 +179,12 @@ def create_app(dash: Dashboard) -> FastAPI:
 
     @app.post("/jobs/{lead_id}/tailor", response_class=HTMLResponse)
     def tailor(request: Request, lead_id: int):
-        outcome = tailor_one(
-            dash.engine, lead_id, dash.profile, dash.resume, dash.settings, dash.make_llm
-        )
+        try:
+            profile, resume = dash.load_candidate()
+        except (Exception, SystemExit) as exc:  # load_profile exits when the file is missing
+            message = f"could not read your profile or resume: {exc}"
+            return row(request, lead_id, message, error=True)
+        outcome = tailor_one(dash.engine, lead_id, profile, resume, dash.settings, dash.make_llm)
         return row(request, lead_id, outcome.message, error=not outcome.ok)
 
     @app.get("/run", response_class=HTMLResponse)

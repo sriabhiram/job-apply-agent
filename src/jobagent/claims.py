@@ -4,6 +4,7 @@ Neither function commits: each belongs in its own short transaction, with none o
 is built. Apart from `ondemand` because `ondemand` imports `tailor`, which needs these too.
 """
 
+import re
 from datetime import datetime, timedelta
 
 from sqlalchemy import ColumnElement, and_, or_, update
@@ -13,6 +14,19 @@ from jobagent.db.tables import JobLeadRow
 from jobagent.status import TAILORING
 
 STALE_AFTER = timedelta(minutes=10)
+# `release` finds earlier rejection notes in `reason` by this prefix.
+REJECTED_NOTE = "tailoring rejected: "
+
+
+def abandoned(now: datetime) -> ColumnElement[bool]:
+    """A `tailoring` job whose claim nobody holds any more. `now` must be in UTC."""
+    return and_(
+        JobLeadRow.status == TAILORING,
+        or_(
+            JobLeadRow.tailor_started_at.is_(None),
+            JobLeadRow.tailor_started_at < now - STALE_AFTER,
+        ),
+    )
 
 
 def claim(
@@ -30,16 +44,7 @@ def claim(
         update(JobLeadRow)
         .where(
             JobLeadRow.id == lead_id,
-            or_(
-                JobLeadRow.status.in_(statuses),
-                and_(
-                    JobLeadRow.status == TAILORING,
-                    or_(
-                        JobLeadRow.tailor_started_at.is_(None),
-                        JobLeadRow.tailor_started_at < now - STALE_AFTER,
-                    ),
-                ),
-            ),
+            or_(JobLeadRow.status.in_(statuses), abandoned(now)),
             *conditions,
         )
         .values(status=TAILORING, tailor_started_at=now)
@@ -72,8 +77,9 @@ def release(
     if not released:
         return False
     lead = session.get(JobLeadRow, lead_id, populate_existing=True)
-    if reason:
-        lead.reason = f"{lead.reason or ''} | {reason}".strip(" |")
+    if reason or kit:  # a newer result replaces any earlier rejection
+        kept = re.split(rf"(?:^| \| ){REJECTED_NOTE}", lead.reason or "", maxsplit=1)[0]
+        lead.reason = " | ".join(part for part in (kept, reason) if part) or None
     if kit:
         lead.resume_path, lead.cover_letter_path = kit
     return True

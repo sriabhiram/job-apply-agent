@@ -187,7 +187,10 @@ def test_only_one_job_is_tailored_at_a_time(engine, make_settings):
     _add(engine, 2)
     outcome, budgets = _tailor(engine, make_settings(), lead_id=2)
     assert not outcome.ok and budgets == []
-    assert outcome.message == "another job is being tailored; try again shortly"
+    assert (
+        outcome.message
+        == "another job is being tailored (dashboard or daily run); try again shortly"
+    )
     assert _get(engine, 2).status == "matched" and _get(engine, 2).tailor_started_at is None
 
 
@@ -237,3 +240,35 @@ def test_only_steps_with_the_literal_web_prefix_count(engine, make_settings):
     _calls(engine, 4, step="webhook")
     _, budgets = _tailor(engine, make_settings(web_tailor_daily_budget=8))
     assert budgets == [8]
+
+
+def test_the_reason_keeps_only_the_latest_rejection_and_none_after_success(engine, make_settings):
+    _add(engine, reason="fits")
+    settings = make_settings()
+    for skill in ("Kubernetes", "Terraform"):
+        rejected = FakeLLM(lambda p, s, skill=skill: good(skills=[skill]))
+        assert not _tailor(engine, settings, llm=rejected)[0].ok
+    reason = _get(engine).reason
+    assert reason == "fits | tailoring rejected: skill not in base resume: Terraform"
+
+    def busy(prompt, schema):
+        raise LLMUnavailable("busy")
+
+    _tailor(engine, settings, llm=FakeLLM(busy))
+    assert _get(engine).reason == reason  # nothing newer to replace it with
+
+    assert _tailor(engine, settings)[0].ok
+    assert _get(engine).reason == "fits"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "tailoring rejected: a",
+        "tailoring rejected: a | b | tailoring rejected: c",
+    ],
+)
+def test_success_clears_every_earlier_rejection(engine, make_settings, before):
+    _add(engine, status="tailor_failed", reason=before)
+    assert _tailor(engine, make_settings())[0].ok
+    assert not _get(engine).reason

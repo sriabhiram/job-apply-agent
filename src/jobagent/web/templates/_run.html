@@ -5,7 +5,7 @@
   {% elif run.started_at %}
     <span>Last run started {{ run.started_at | clock }}{% if run.exit_code not in (none, 0) %}, failed (exit {{ run.exit_code }}){% endif %}.</span>
   {% else %}
-    <span>Reads job-alert emails and scores new jobs.</span>
+    <span>A run reads job-alert emails, scores new jobs, builds kits (uses Gemini calls, up to the daily kit cap) and deletes stale kits.</span>
   {% endif %}
   {% if message %}<span class="{{ 'error' if error else 'flash' }}">{{ message }}</span>{% endif %}
   {% if run.lines %}<pre>{{ run.lines | join("\n") }}</pre>{% endif %}

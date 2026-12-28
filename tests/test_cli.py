@@ -159,3 +159,19 @@ def test_web_serves_on_localhost_only(monkeypatch, make_settings):
     monkeypatch.setattr(uvicorn, "run", lambda app, host, port: seen.update(host=host, port=port))
     assert main(["web", "--port", "8123"]) == 0
     assert seen == {"host": "127.0.0.1", "port": 8123}
+
+
+def test_web_reads_the_resume_for_each_tailor_request(monkeypatch, make_settings):
+    import uvicorn
+
+    settings = make_settings()
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(cli, "load_profile", lambda _settings: {"resume_file": "resume.md"})
+    text = ["old resume"]
+    monkeypatch.setattr(cli, "read_resume", lambda _path: text[0])
+    built = []
+    monkeypatch.setattr(cli, "create_app", built.append)
+    monkeypatch.setattr(uvicorn, "run", lambda app, host, port: None)
+    assert main(["web"]) == 0
+    text[0] = "edited resume"
+    assert built[0].load_candidate() == ({"resume_file": "resume.md"}, "edited resume")

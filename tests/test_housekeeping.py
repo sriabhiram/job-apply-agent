@@ -1,4 +1,5 @@
 import os
+import shutil
 import time
 import zipfile
 from pathlib import Path
@@ -150,8 +151,6 @@ def test_fresh_applied_and_archived_kits_are_kept(session, settings):
 
 def test_a_kit_whose_folder_was_deleted_by_hand_is_expired(session, settings):
     lead, folder = _kit(settings, session, 1)
-    import shutil
-
     shutil.rmtree(folder)
     expire_stale(session, settings)
     assert lead.status == "expired" and lead.resume_path is None
@@ -189,6 +188,47 @@ def test_folders_of_no_job_are_left_alone_and_counted(session, settings):
     messages = expire_stale(session, settings)
     assert messages == [f"1 folders in {settings.output_dir} belong to no job; left alone"]
     assert (Path(settings.output_dir) / "mystery").exists()
+
+
+@pytest.fixture
+def file_session(tmp_path):
+    """A file-backed database, so a second session gets a connection of its own."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'jobs.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as s:
+        yield s
+    engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "applied_during,applied_id",
+    [
+        (1, 2),  # before cleanup reaches the job
+        (1, 1),  # while cleanup is deleting that job's own folder
+    ],
+)
+def test_cleanup_never_expires_a_job_applied_while_it_runs(
+    file_session, settings, monkeypatch, applied_during, applied_id
+):
+    folders = {n: _kit(settings, file_session, n, age_days=30)[1] for n in (1, 2)}
+    real = shutil.rmtree
+
+    def rmtree(path, *args, **kwargs):
+        monkeypatch.setattr("jobagent.housekeeping.shutil.rmtree", real)
+        if Path(path) == folders[applied_during].resolve():
+            with Session(file_session.get_bind()) as dashboard:
+                archive_applied(dashboard, [applied_id], settings)
+        real(path, *args, **kwargs)
+        monkeypatch.setattr("jobagent.housekeeping.shutil.rmtree", rmtree)
+
+    monkeypatch.setattr("jobagent.housekeeping.shutil.rmtree", rmtree)
+    messages = expire_stale(file_session, settings)
+
+    file_session.expire_all()
+    other_id = 3 - applied_id
+    assert file_session.get(JobLeadRow, applied_id).status == "applied"
+    assert file_session.get(JobLeadRow, other_id).status == "expired"
+    assert messages == [f"#{other_id} Engineer at Acme: expired, kit deleted"]
 
 
 # ------------------------------------------------------------ cli

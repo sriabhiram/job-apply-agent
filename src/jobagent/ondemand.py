@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from sqlalchemy import Engine, exists, func, select
 from sqlalchemy.orm import Session, aliased
 
-from jobagent.claims import STALE_AFTER, claim, release
+from jobagent.claims import REJECTED_NOTE, STALE_AFTER, claim, release
 from jobagent.db.session import session_scope
 from jobagent.db.tables import JobLeadRow, LlmCallRow
 from jobagent.llm import LLMClient, LLMInvalidOutput, LLMUnavailable
@@ -99,7 +99,10 @@ def tailor_one(
         claimed = claim(session, lead_id, now, TAILORABLE, ~other_busy)
         if not claimed:
             if session.scalar(select(other_busy)):
-                return TailorOutcome(False, "another job is being tailored; try again shortly")
+                return TailorOutcome(
+                    False,
+                    "another job is being tailored (dashboard or daily run); try again shortly",
+                )
             return TailorOutcome(False, "already being tailored; wait for it to finish")
         session.refresh(lead)
 
@@ -107,7 +110,7 @@ def tailor_one(
     try:
         tailor_lead(lead, profile, resume, make_llm(budget), settings.output_dir)
     except TailorRejected as exc:
-        status, reason = TAILOR_FAILED, f"tailoring rejected: {exc}"
+        status, reason = TAILOR_FAILED, f"{REJECTED_NOTE}{exc}"
         outcome = TailorOutcome(False, f"the fact check rejected the kit: {exc}")
     except (LLMUnavailable, LLMInvalidOutput) as exc:
         outcome = TailorOutcome(False, f"Gemini could not tailor it now ({exc}); try again later")

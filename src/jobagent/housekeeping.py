@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from jobagent.db.tables import JobLeadRow
@@ -44,7 +44,7 @@ def archive_applied(
 ) -> list[str]:
     """Mark jobs applied, zip their kit folders into the archive and delete the folders.
 
-    `note` (optional) is stored on every job. Returns one message per job.
+    `note` (optional) is stored on every job marked applied. Returns one message per job.
     """
     messages = []
     for lead_id in ids:
@@ -91,6 +91,12 @@ def expire_stale(session: Session, settings: Settings, now: float | None = None)
         )
     ).all()
     for lead in leads:
+        loaded_path = lead.resume_path
+        session.commit()
+        # The dashboard may have acted on this job since the list was loaded.
+        session.refresh(lead)
+        if lead.status not in STALE_STATUSES or lead.resume_path != loaded_path:
+            continue
         folder = kit_folder(lead, settings)
         resume = Path(lead.resume_path)
         if folder is None:
@@ -104,11 +110,25 @@ def expire_stale(session: Session, settings: Settings, now: float | None = None)
         except OSError as exc:
             messages.append(f"#{lead.id}: could not delete {folder}: {exc}. Left as is.")
             continue
-        lead.status = EXPIRED
         note = f"kit deleted after {settings.kit_max_age_days} days"
-        lead.reason = f"{lead.reason or ''} | {note}".strip(" |")
-        forget_kit(lead)
+        # Conditional: the job may have been marked applied while its folder was being deleted.
+        expired = session.execute(
+            update(JobLeadRow)
+            .where(
+                JobLeadRow.id == lead.id,
+                JobLeadRow.status == lead.status,
+                JobLeadRow.resume_path == loaded_path,
+            )
+            .values(
+                status=EXPIRED,
+                reason=f"{lead.reason or ''} | {note}".strip(" |"),
+                resume_path=None,
+                cover_letter_path=None,
+            )
+        ).rowcount
         session.commit()
+        if not expired:
+            continue
         messages.append(f"#{lead.id} {lead.title} at {lead.company}: expired, kit deleted")
     orphans = _unreferenced_folders(session, settings)
     if orphans:

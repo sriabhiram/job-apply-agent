@@ -1022,3 +1022,27 @@ def test_an_interrupted_daily_build_releases_its_claim(session, make_settings):
         tailor_matched(session, PROFILE, BASE, FakeLLM(interrupted), make_settings())
     lead = _rows(session)["1"]
     assert lead.status == "matched" and lead.tailor_started_at is None
+
+
+@pytest.mark.parametrize("started", [timedelta(minutes=11), None])
+def test_tailor_matched_rebuilds_an_abandoned_tailoring_job(session, make_settings, started):
+    lead = _matched(session, 1, 90)
+    lead.status = "tailoring"
+    lead.tailor_started_at = None if started is None else datetime.now(UTC) - started
+    session.commit()
+
+    llm = FakeLLM(lambda p, s: good())
+    assert tailor_matched(session, PROFILE, BASE, llm, make_settings()) == 1
+    lead = _rows(session)["1"]
+    assert lead.status == "kit_ready" and lead.tailor_started_at is None
+
+
+def test_tailor_matched_leaves_a_fresh_claim_alone(session, make_settings):
+    lead = _matched(session, 1, 90)
+    lead.status = "tailoring"
+    lead.tailor_started_at = datetime.now(UTC) - timedelta(minutes=2)
+    session.commit()
+
+    llm = FakeLLM(lambda p, s: good())
+    assert tailor_matched(session, PROFILE, BASE, llm, make_settings()) == 0
+    assert llm.calls == [] and _rows(session)["1"].status == "tailoring"

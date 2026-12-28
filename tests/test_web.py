@@ -1,3 +1,4 @@
+import re
 import sys
 import time
 import zipfile
@@ -40,8 +41,7 @@ def make_client(engine, settings, tmp_path):
         fields = dict(
             settings=settings,
             engine=engine,
-            profile={},
-            resume="",
+            load_candidate=lambda: ({}, ""),
             make_llm=lambda budget: None,
             runner=LocalRunner(tmp_path / "logs"),
         )
@@ -272,7 +272,8 @@ SLOW_RUN = [sys.executable, "-c", "import time; time.sleep(30)"]
 @pytest.fixture
 def tailoring_client(make_client):
     return make_client(
-        profile=PROFILE, resume=BASE, make_llm=lambda budget: FakeLLM(lambda p, s: good())
+        load_candidate=lambda: (PROFILE, BASE),
+        make_llm=lambda budget: FakeLLM(lambda p, s: good()),
     )
 
 
@@ -365,3 +366,40 @@ def test_a_run_that_cannot_start_is_reported_in_the_panel(make_client, tmp_path)
     response = client.post("/run", headers=HX)
     assert response.status_code == 200 and 'id="run"' in response.text
     assert 'class="error"' in response.text and "could not start the run" in response.text
+
+
+def test_each_tailor_request_reads_the_resume_again(engine, make_client):
+    _add(engine, 1)
+    _add(engine, 2)
+    resumes = iter(["Ada Lovelace", BASE])
+    client = make_client(
+        load_candidate=lambda: (PROFILE, next(resumes)),
+        make_llm=lambda budget: FakeLLM(lambda p, s: good()),
+    )
+    first = client.post("/jobs/1/tailor", headers=HX).text
+    assert "fact check rejected" in first and "not in base resume" in first
+    assert "kit ready" in client.post("/jobs/2/tailor", headers=HX).text
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("resume.docx"), SystemExit("no profile")])
+def test_an_unreadable_resume_is_shown_on_the_row(engine, make_client, error):
+    def load():
+        raise error
+
+    _add(engine, 1)
+    response = make_client(load_candidate=load).post("/jobs/1/tailor", headers=HX)
+    assert response.status_code == 200 and 'class="error"' in response.text
+    assert "could not read your profile or resume" in response.text
+    assert _get(engine, 1).status == "matched"
+
+
+def test_the_htmx_script_is_pinned_and_integrity_checked(client):
+    page = client.get("/").text
+    tag = re.search(r'<script src="https://unpkg\.com/[^>]*>', page)[0]
+    assert "htmx.org@2.0.4" in tag
+    assert 'integrity="sha384-' in tag and 'crossorigin="anonymous"' in tag
+
+
+def test_failed_requests_are_shown_on_the_page(client):
+    page = client.get("/").text
+    assert 'id="htmx-error"' in page and "htmx:responseError" in page

@@ -124,14 +124,17 @@ def _cmd_web(port: int) -> int:
     """Serve the dashboard on this machine only."""
     settings = get_settings()
     _require_gemini_key(settings)
-    profile = load_profile(settings)
-    resume = read_resume(profile["resume_file"])
+
+    def load_candidate() -> tuple[dict, str]:
+        profile = load_profile(settings)
+        return profile, read_resume(profile["resume_file"])
+
+    load_candidate()  # fail at startup, not on the first Tailor click
     engine = make_engine(settings.database_url)
     dash = Dashboard(
         settings=settings,
         engine=engine,
-        profile=profile,
-        resume=resume,
+        load_candidate=load_candidate,
         make_llm=web_llm_factory(settings, engine),
         runner=LocalRunner(Path(settings.run_log_dir)),
     )

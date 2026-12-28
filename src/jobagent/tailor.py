@@ -8,10 +8,10 @@ from pathlib import Path
 
 from google.genai import errors
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from jobagent.claims import claim, release
+from jobagent.claims import REJECTED_NOTE, abandoned, claim, release
 from jobagent.db.tables import JobLeadRow
 from jobagent.evaluate import JD_CHARS
 from jobagent.llm import LLMClient, LLMInvalidOutput, LLMModelNotFound, LLMUnavailable
@@ -368,7 +368,7 @@ def tailor_matched(
         return 0
     matched = session.execute(
         select(JobLeadRow.id, JobLeadRow.title, JobLeadRow.company)
-        .where(JobLeadRow.status == MATCHED)
+        .where(or_(JobLeadRow.status == MATCHED, abandoned(datetime.now(UTC))))
         .order_by(JobLeadRow.score.desc(), JobLeadRow.id)
     ).all()
     cap = settings.daily_kit_cap
@@ -402,7 +402,7 @@ def tailor_matched(
             status, reason = ERROR, f"tailoring failed: {exc}"
             note = f"error {name}: {exc}"
         except TailorRejected as exc:
-            status, reason = TAILOR_FAILED, f"tailoring rejected: {exc}"
+            status, reason = TAILOR_FAILED, f"{REJECTED_NOTE}{exc}"
             note = f"tailor_failed {name}: {exc}"
         except Exception as exc:  # noqa: BLE001 - one bad job must not stop the run
             status, reason = ERROR, f"tailoring failed: {exc!r}"
