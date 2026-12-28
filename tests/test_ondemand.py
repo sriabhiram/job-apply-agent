@@ -1,10 +1,13 @@
-from datetime import UTC, datetime, timedelta
+import logging
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from jobagent import ondemand
 from jobagent.db.tables import Base, JobLeadRow, LlmCallRow
 from jobagent.llm import CallRecord, LLMUnavailable
 from jobagent.ondemand import WEB_STEP_PREFIX, tailor_one, web_llm_factory
@@ -24,15 +27,15 @@ def engine():
     return engine
 
 
-def _add(engine, **kw):
+def _add(engine, n=1, **kw):
     with Session(engine) as s:
-        s.add(_lead(1, **{"status": "matched", "score": 90, **kw}))
+        s.add(_lead(n, **{"id": n, "status": "matched", "score": 90, **kw}))
         s.commit()
 
 
-def _get(engine):
+def _get(engine, n=1):
     with Session(engine) as s:
-        return s.get(JobLeadRow, 1)
+        return s.get(JobLeadRow, n)
 
 
 def _calls(engine, n, step="web_tailor", at=NOW):
@@ -41,14 +44,14 @@ def _calls(engine, n, step="web_tailor", at=NOW):
         s.commit()
 
 
-def _tailor(engine, settings, llm=None, now=NOW):
+def _tailor(engine, settings, llm=None, now=NOW, lead_id=1):
     budgets = []
 
     def make(budget):
         budgets.append(budget)
         return llm or FakeLLM(lambda p, s: good())
 
-    return tailor_one(engine, 1, PROFILE, BASE, settings, make, now=now), budgets
+    return tailor_one(engine, lead_id, PROFILE, BASE, settings, make, now=now), budgets
 
 
 def test_tailor_builds_the_kit_and_releases_the_lock(engine, make_settings):
@@ -145,3 +148,92 @@ def test_web_llm_clients_are_budgeted_and_logged_as_web_steps(engine, make_setti
     llm._recorder(CallRecord("tailor", "m", "ok", 5))
     with Session(engine) as s:
         assert s.scalars(select(LlmCallRow.step)).all() == [f"{WEB_STEP_PREFIX}tailor"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_superseded_build_writes_nothing(engine, make_settings, fails):
+    newer = NOW + timedelta(minutes=11)
+
+    def overtaken(prompt, schema):
+        with Session(engine) as s:
+            s.execute(update(JobLeadRow).values(tailor_started_at=newer, reason="newer claim"))
+            s.commit()
+        if fails:
+            raise LLMUnavailable("busy")
+        return good()
+
+    _add(engine)
+    settings = make_settings()
+    outcome, _ = _tailor(engine, settings, llm=FakeLLM(overtaken))
+    lead = _get(engine)
+    assert not outcome.ok
+    assert outcome.message == ("#1: a newer Tailor request took over; this result was discarded")
+    assert lead.status == "tailoring" and lead.reason == "newer claim"
+    assert lead.tailor_started_at == newer.replace(tzinfo=None)
+    assert lead.resume_path is None and lead.cover_letter_path is None
+    if not fails:
+        assert list(Path(settings.output_dir).glob("*/resume.docx"))
+
+
+def test_a_claim_made_in_another_timezone_is_still_released(engine, make_settings):
+    _add(engine)
+    now = NOW.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    outcome, _ = _tailor(engine, make_settings(), now=now)
+    assert outcome.ok and _get(engine).status == "kit_ready"
+
+
+def test_only_one_job_is_tailored_at_a_time(engine, make_settings):
+    _add(engine, 1, status="tailoring", tailor_started_at=NOW - timedelta(minutes=2))
+    _add(engine, 2)
+    outcome, budgets = _tailor(engine, make_settings(), lead_id=2)
+    assert not outcome.ok and budgets == []
+    assert outcome.message == "another job is being tailored; try again shortly"
+    assert _get(engine, 2).status == "matched" and _get(engine, 2).tailor_started_at is None
+
+
+def test_an_abandoned_claim_on_another_job_does_not_block(engine, make_settings):
+    _add(engine, 1, status="tailoring", tailor_started_at=NOW - timedelta(minutes=11))
+    _add(engine, 2)
+    outcome, _ = _tailor(engine, make_settings(), lead_id=2)
+    assert outcome.ok and _get(engine, 2).status == "kit_ready"
+    assert _get(engine, 1).status == "tailoring"
+
+
+def test_the_claim_lock_is_not_held_during_the_llm_call(engine, make_settings):
+    held = []
+
+    def answer(prompt, schema):
+        held.append(ondemand._claim_lock.locked())
+        return good()
+
+    _add(engine)
+    assert _tailor(engine, make_settings(), llm=FakeLLM(answer))[0].ok
+    assert held == [False]
+
+
+@pytest.mark.parametrize("error", [LLMUnavailable("busy"), RuntimeError("bug")])
+def test_a_failed_retry_stays_tailor_failed(engine, make_settings, error):
+    def fail(prompt, schema):
+        raise error
+
+    _add(engine, status="tailor_failed")
+    assert not _tailor(engine, make_settings(), llm=FakeLLM(fail))[0].ok
+    assert _get(engine).status == "tailor_failed"
+    assert _get(engine).tailor_started_at is None
+
+
+def test_an_unexpected_error_is_logged_with_its_traceback(engine, make_settings, caplog):
+    def boom(prompt, schema):
+        raise RuntimeError("bug")
+
+    _add(engine)
+    with caplog.at_level(logging.ERROR, logger="jobagent.ondemand"):
+        _tailor(engine, make_settings(), llm=FakeLLM(boom))
+    assert caplog.records[-1].exc_info[0] is RuntimeError
+
+
+def test_only_steps_with_the_literal_web_prefix_count(engine, make_settings):
+    _add(engine)
+    _calls(engine, 4, step="webhook")
+    _, budgets = _tailor(engine, make_settings(web_tailor_daily_budget=8))
+    assert budgets == [8]
