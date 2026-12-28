@@ -23,7 +23,7 @@ def archive_path(settings: Settings) -> Path:
     return Path(settings.output_dir) / ARCHIVE_DIR
 
 
-def _kit_folder(lead: JobLeadRow, settings: Settings) -> Path | None:
+def kit_folder(lead: JobLeadRow, settings: Settings) -> Path | None:
     """The lead's kit folder, or None when it has none or it is not a safe one to remove."""
     if not lead.resume_path:
         return None
@@ -34,15 +34,17 @@ def _kit_folder(lead: JobLeadRow, settings: Settings) -> Path | None:
     return folder
 
 
-def _forget_kit(lead: JobLeadRow) -> None:
+def forget_kit(lead: JobLeadRow) -> None:
     lead.resume_path = None
     lead.cover_letter_path = None
 
 
-def archive_applied(session: Session, ids: list[int], settings: Settings) -> list[str]:
+def archive_applied(
+    session: Session, ids: list[int], settings: Settings, note: str | None = None
+) -> list[str]:
     """Mark jobs applied, zip their kit folders into the archive and delete the folders.
 
-    Returns one message per job.
+    `note` (optional) is stored on every job. Returns one message per job.
     """
     messages = []
     for lead_id in ids:
@@ -53,23 +55,25 @@ def archive_applied(session: Session, ids: list[int], settings: Settings) -> lis
         if lead.status == APPLIED:
             messages.append(f"#{lead_id}: already marked applied")
             continue
-        folder = _kit_folder(lead, settings)
-        note = "no kit folder"
+        folder = kit_folder(lead, settings)
+        outcome = "no kit folder"
         if folder is not None and folder.is_dir():
             try:
                 archive_dir = archive_path(settings)
                 archive_dir.mkdir(parents=True, exist_ok=True)
                 zipped = shutil.make_archive(str(archive_dir / folder.name), "zip", folder)
                 shutil.rmtree(folder)
-                note = f"kit archived at {zipped}"
+                outcome = f"kit archived at {zipped}"
             except OSError as exc:
                 messages.append(f"#{lead_id}: could not archive {folder}: {exc}. Not marked.")
                 continue
         lead.status = APPLIED
         lead.applied_at = lead.acted_at = datetime.now(UTC)
-        _forget_kit(lead)
+        if note and note.strip():
+            lead.user_note = note.strip()
+        forget_kit(lead)
         session.commit()
-        messages.append(f"#{lead_id} {lead.title} at {lead.company}: applied, {note}")
+        messages.append(f"#{lead_id} {lead.title} at {lead.company}: applied, {outcome}")
     return messages
 
 
@@ -87,7 +91,7 @@ def expire_stale(session: Session, settings: Settings, now: float | None = None)
         )
     ).all()
     for lead in leads:
-        folder = _kit_folder(lead, settings)
+        folder = kit_folder(lead, settings)
         resume = Path(lead.resume_path)
         if folder is None:
             continue
@@ -103,7 +107,7 @@ def expire_stale(session: Session, settings: Settings, now: float | None = None)
         lead.status = EXPIRED
         note = f"kit deleted after {settings.kit_max_age_days} days"
         lead.reason = f"{lead.reason or ''} | {note}".strip(" |")
-        _forget_kit(lead)
+        forget_kit(lead)
         session.commit()
         messages.append(f"#{lead.id} {lead.title} at {lead.company}: expired, kit deleted")
     orphans = _unreferenced_folders(session, settings)
@@ -119,7 +123,7 @@ def _unreferenced_folders(session: Session, settings: Settings) -> int:
     used = {
         folder
         for lead in session.scalars(select(JobLeadRow).where(JobLeadRow.resume_path.is_not(None)))
-        if (folder := _kit_folder(lead, settings))
+        if (folder := kit_folder(lead, settings))
     }
     return sum(
         1
