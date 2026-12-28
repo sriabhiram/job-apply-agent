@@ -11,8 +11,9 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from jobagent.actions import ActionRefused, back_to_ready, dismiss, mark_later
+from jobagent.actions import LATER_FROM, ActionRefused, back_to_ready, dismiss, mark_later
 from jobagent.db.session import session_scope
 from jobagent.db.tables import JobLeadRow
 from jobagent.housekeeping import archive_applied, kit_folder
@@ -39,9 +40,19 @@ TABS = {
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 KIT_FILES = ("resume", "cover_letter")
 
+APPLY_FROM = (*LATER_FROM, LATER)
+
+
+def _is_web_url(url: str | None) -> bool:
+    try:
+        return urlsplit(url or "").scheme in ("http", "https")
+    except ValueError:  # e.g. an unclosed IPv6 bracket in a scraped URL
+        return False
+
+
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
-TEMPLATES.env.filters["web_url"] = lambda url: urlsplit(url or "").scheme in ("http", "https")
-TEMPLATES.env.globals["READY_ACTIONS"] = (MATCHED, TAILOR_FAILED, KIT_READY, NOTIFIED)
+TEMPLATES.env.filters["web_url"] = _is_web_url
+TEMPLATES.env.globals["READY_ACTIONS"] = LATER_FROM
 TEMPLATES.env.globals["LATER"] = LATER
 
 
@@ -65,6 +76,9 @@ def create_app(dash: Dashboard) -> FastAPI:
             return PlainTextResponse("Use the dashboard page.", status_code=403)
         return await call_next(request)
 
+    # A DNS-rebinding page is same-origin with us and can send any header except Host.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
     def row(request: Request, lead_id: int, message: str, error: bool = False, expect=None):
         with session_scope(dash.engine) as session:
             lead = session.get(JobLeadRow, lead_id)
@@ -76,14 +90,17 @@ def create_app(dash: Dashboard) -> FastAPI:
                 request, "_row.html", {"lead": lead, "message": message, "error": error}
             )
 
+    def refused(request: Request, lead_id: int, exc: ActionRefused):
+        if "no such job" in str(exc):
+            raise HTTPException(404, "no such job") from exc
+        return row(request, lead_id, str(exc), error=True)
+
     def act(request: Request, lead_id: int, action: Callable[[Session], object], done: str):
         try:
             with session_scope(dash.engine) as session:
                 action(session)
         except ActionRefused as exc:
-            if "no such job" in str(exc):
-                raise HTTPException(404, "no such job") from exc
-            return row(request, lead_id, str(exc), error=True)
+            return refused(request, lead_id, exc)
         except OSError as exc:  # dismiss could not delete the kit; the status is unchanged
             return row(request, lead_id, f"#{lead_id}: could not delete the kit: {exc}", error=True)
         return row(request, lead_id, done)
@@ -128,8 +145,17 @@ def create_app(dash: Dashboard) -> FastAPI:
 
     @app.post("/jobs/{lead_id}/applied", response_class=HTMLResponse)
     def applied(request: Request, lead_id: int, note: Annotated[str, Form()] = ""):
-        with session_scope(dash.engine) as session:
-            message = archive_applied(session, [lead_id], dash.settings, note=note)[0]
+        try:
+            with session_scope(dash.engine) as session:
+                lead = session.get(JobLeadRow, lead_id)
+                if lead is None:
+                    raise ActionRefused(f"#{lead_id}: no such job")
+                # archive_applied takes any status (the CLI relies on that); a stale page must not.
+                if lead.status not in APPLY_FROM:
+                    raise ActionRefused(f"#{lead_id}: not possible while the job is {lead.status}")
+                message = archive_applied(session, [lead_id], dash.settings, note=note)[0]
+        except ActionRefused as exc:
+            return refused(request, lead_id, exc)
         return row(request, lead_id, message, expect=APPLIED)
 
     @app.post("/jobs/{lead_id}/later", response_class=HTMLResponse)

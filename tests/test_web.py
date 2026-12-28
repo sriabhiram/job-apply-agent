@@ -40,7 +40,8 @@ def make_client(engine, settings, tmp_path):
             make_llm=lambda budget: None,
             runner=LocalRunner(tmp_path / "logs"),
         )
-        return TestClient(create_app(Dashboard(**{**fields, **overrides})))
+        app = create_app(Dashboard(**{**fields, **overrides}))
+        return TestClient(app, base_url="http://127.0.0.1")
 
     return make
 
@@ -205,3 +206,55 @@ def test_action_buttons_follow_the_status(engine, client):
     assert 'hx-post="/jobs/1/later"' in ready and 'hx-post="/jobs/1/ready"' not in ready
     later = client.get("/?tab=later").text
     assert 'hx-post="/jobs/2/ready"' in later and 'hx-post="/jobs/2/later"' not in later
+
+
+@pytest.mark.parametrize("status", ["dismissed", "tailoring"])
+def test_a_stale_applied_click_is_refused(engine, settings, client, status):
+    folder = _with_kit(engine, settings, 1, status=status)
+    response = client.post("/jobs/1/applied", data={"note": "late"}, headers=HX)
+    assert response.status_code == 200
+    assert 'class="error"' in response.text
+    assert f"not possible while the job is {status}" in response.text
+    lead = _get(engine, 1)
+    assert lead.status == status and lead.user_note is None
+    assert lead.resume_path == str(folder / "resume.docx")
+    assert lead.cover_letter_path == str(folder / "cover_letter.docx")
+    assert folder.exists() and not (Path(settings.output_dir) / "archive").exists()
+
+
+def test_applied_on_an_unknown_job_is_404(client):
+    assert client.post("/jobs/99/applied", headers=HX).status_code == 404
+
+
+def test_a_job_that_cannot_be_archived_is_shown_as_an_error(engine, settings, client, monkeypatch):
+    folder = _with_kit(engine, settings, 1)
+
+    def full(*args):
+        raise OSError("disk is full")
+
+    monkeypatch.setattr("jobagent.housekeeping.shutil.make_archive", full)
+    page = client.post("/jobs/1/applied", headers=HX).text
+    assert 'class="error"' in page and "disk is full" in page and "Not marked." in page
+    assert _get(engine, 1).status == "kit_ready" and folder.exists()
+
+
+def test_requests_for_another_host_are_rejected(engine, client):
+    _add(engine, 1)
+    evil = {"Host": "evil.example"}
+    assert client.get("/", headers=evil).status_code == 400
+    assert client.post("/jobs/1/later", headers={**HX, **evil}).status_code == 400
+    assert _get(engine, 1).status == "matched"
+    assert client.get("/", headers={"Host": "localhost:8000"}).status_code == 200
+
+
+def test_a_malformed_posting_url_is_not_linked(engine, client):
+    _add(engine, 1, title="Role 1", url="http://[x")
+    response = client.get("/")
+    assert response.status_code == 200 and "Role 1" in response.text
+    assert "Open job" not in response.text
+
+
+def test_the_cover_letter_link_needs_a_cover_letter(engine, settings, client):
+    _with_kit(engine, settings, 1, cover_letter_path=None)
+    page = client.get("/").text
+    assert "/jobs/1/files/resume" in page and "/jobs/1/files/cover_letter" not in page

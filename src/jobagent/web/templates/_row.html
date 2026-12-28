@@ -12,8 +12,10 @@
   </td>
   <td>
     {% if lead.resume_path %}
-      <a href="/jobs/{{ lead.id }}/files/resume">Resume</a> ·
-      <a href="/jobs/{{ lead.id }}/files/cover_letter">Cover letter</a>
+      <a href="/jobs/{{ lead.id }}/files/resume">Resume</a>
+      {% if lead.cover_letter_path %}
+        · <a href="/jobs/{{ lead.id }}/files/cover_letter">Cover letter</a>
+      {% endif %}
     {% endif %}
   </td>
   <td>
