@@ -87,6 +87,17 @@ Each step selects only jobs in its input status. A run that stops early resumes 
 5. **Digest:** if there are `kit_ready` jobs or new `no_jd` jobs that pass the title and location prefilter, send one email (section 7.1) and set `notified` and `notified_at`. No email when there is nothing new.
 6. **Housekeeping:** mark stale jobs `expired`. Write the `runs` row.
 
+### 5.1.1 Local kit folders: naming, apply links, archiving and cleanup (stage 1)
+
+Until kits move to object storage, each kit is a folder under `output_dir`. These rules keep that folder browsable and bounded.
+
+- **Name:** `<company>_<role>_<lead id>`, for example `Acme_Senior-Python-Developer_249`. Company and role are reduced to letters and digits joined by hyphens (accents dropped, 40 and 60 characters at most); the id keeps names unique.
+- **Contents:** `resume.docx` (the base resume reworded in place, same layout and sections), `cover_letter.docx`, and two shortcuts to the posting: `apply_link.url` (Windows, Linux) and `apply_link.webloc` (Mac).
+- **`jobagent applied <id> [<id> ...]`:** the user runs it after applying. It sets `applied` and `applied_at`, zips the kit folder to `<output_dir>/archive/<folder name>.zip`, deletes the folder, and clears `resume_path` and `cover_letter_path`. Archives are kept permanently. A job with no kit folder is still marked applied. An unknown id, or a job already applied, is reported and skipped.
+- **Cleanup:** the last step of `daily`, also runnable as `jobagent cleanup`. A kit is stale when the job is `kit_ready`, `notified` or `later` and its `resume.docx` is older than `kit_max_age_days` (default 14), or is already missing. The folder is deleted, the job becomes `expired`, and both paths are cleared. `applied` jobs and `output_dir/archive` are never touched.
+- **Safety:** only a folder that is a direct child of `output_dir` (and not `archive`) is ever zipped or deleted. A folder that cannot be removed is reported and its job left unchanged; the other jobs continue. Folders in `output_dir` that no job points to are left alone and counted in the output.
+- **`jobagent status`** shows each job's id, which `applied` takes.
+
 ### 5.2 Migration of existing data
 
 - Current `ready` leads become `matched`.
