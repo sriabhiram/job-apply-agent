@@ -952,17 +952,15 @@ def _rows(session):
     return {r.external_job_id: r for r in session.query(JobLeadRow)}
 
 
-@pytest.mark.parametrize(
-    "change",
-    [{"status": "dismissed"}, {"status": "tailoring", "tailor_started_at": datetime.now(UTC)}],
-)
-def test_tailor_matched_skips_a_job_changed_since_selection(session, make_settings, capsys, change):
+@pytest.mark.parametrize("status", ["dismissed", "tailoring"])
+def test_tailor_matched_skips_a_job_changed_since_selection(session, make_settings, capsys, status):
     for n, score in [(1, 90), (2, 80), (3, 70)]:
         _matched(session, n, score)
 
     def handler(prompt, schema):
         if len(llm.calls) == 1:
-            _elsewhere(session, "2", **change)
+            # Stamped now: a time taken at collection can be stale by the time the test runs.
+            _elsewhere(session, "2", status=status, tailor_started_at=datetime.now(UTC))
         return good()
 
     llm = FakeLLM(handler)
@@ -970,7 +968,7 @@ def test_tailor_matched_skips_a_job_changed_since_selection(session, make_settin
     assert tailor_matched(session, PROFILE, BASE, llm, settings) == 2
     rows = _rows(session)
     # The skipped job does not use up the cap, so the third one is built.
-    assert [rows[n].status for n in "123"] == ["kit_ready", change["status"], "kit_ready"]
+    assert [rows[n].status for n in "123"] == ["kit_ready", status, "kit_ready"]
     assert rows["2"].resume_path is None and rows["2"].reason == "fits"
     assert len(llm.calls) == 2
     assert "skipped" in capsys.readouterr().out

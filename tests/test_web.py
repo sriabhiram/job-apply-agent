@@ -309,9 +309,9 @@ def test_run_now_starts_a_run_and_reports_progress(make_client, tmp_path):
     client = make_client(runner=runner)
     assert 'hx-post="/run"' in client.get("/").text
     assert '<span class="flash">started</span>' in client.post("/run", headers=HX).text
-    deadline = time.time() + 10
+    deadline = time.monotonic() + 10
     while runner.status().running:
-        assert time.time() < deadline
+        assert time.monotonic() < deadline
         time.sleep(0.05)
     panel = client.get("/run").text
     assert "Done" in panel and "Last run" in panel and "every 3s" not in panel

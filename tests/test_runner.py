@@ -18,9 +18,10 @@ SLOW = [sys.executable, "-c", "import time; time.sleep(30)"]
 
 
 def _wait(runner, timeout=10):
-    deadline = time.time() + timeout
+    # monotonic: the wall clock also counts time the machine spends asleep, the child does not.
+    deadline = time.monotonic() + timeout
     while runner.status().running:
-        assert time.time() < deadline, "run did not finish"
+        assert time.monotonic() < deadline, "run did not finish"
         time.sleep(0.05)
     return runner.status()
 
